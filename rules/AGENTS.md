@@ -1,0 +1,1 @@
+../plugin/rules/AGENTS.md

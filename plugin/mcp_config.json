@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "antigravity-chrome": {
+      "command": "node",
+      "args": [
+        "server/mcp-server.mjs"
+      ]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "antigravity-chrome",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency Antigravity plugin, local MCP bridge, and Manifest V3 Chrome extension for live Google Chrome control.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "check": "node -e \"import('node:fs').then(fs=>{const walk=d=>{if(!fs.existsSync(d))return[];return fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(d+'/'+e.name):e.name.endsWith('.mjs')||e.name.endsWith('.js')?[d+'/'+e.name]:[])};const files=['shared','server','extension','scripts','tests'].flatMap(walk);import('node:child_process').then(({execFileSync})=>{for(const f of files){execFileSync(process.execPath,['--check',f],{stdio:'inherit'})}console.log('Syntax check passed for '+files.length+' file(s).')})})\"",
+    "sync:protocol": "node -e \"import('node:fs').then(fs=>{fs.mkdirSync('extension/shared',{recursive:true});fs.copyFileSync('shared/protocol.mjs','extension/shared/protocol.mjs');console.log('Synced shared/protocol.mjs -> extension/shared/protocol.mjs')})\"",
+    "test": "node --test 'tests/**/*.test.mjs'",
+    "mcp": "node server/mcp-server.mjs",
+    "bridge": "node server/bridge-daemon.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

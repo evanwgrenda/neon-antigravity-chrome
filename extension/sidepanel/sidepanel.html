@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Antigravity Chrome — Dashboard</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="brand">
+            <img
+              class="brand-icon"
+              src="../assets/icon-48.png"
+              alt="Antigravity Chrome"
+              width="26"
+              height="26"
+            />
+            <div class="brand-meta">
+              <h1 class="brand-title">Antigravity Chrome</h1>
+              <div id="active-tab-subtitle" class="brand-subtitle">Live Browser Bridge</div>
+            </div>
+          </div>
+          <div class="status-group">
+            <span
+              id="status-pill"
+              class="status-pill status-disconnected"
+              role="status"
+              aria-live="polite"
+            >
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="status-label">Disconnected</span>
+            </span>
+            <span id="paused-chip" class="chip chip-amber hidden">Paused</span>
+          </div>
+        </div>
+
+        <div class="topbar-controls" aria-label="Global automation controls">
+          <button id="btn-pause-toggle" class="btn btn-primary" type="button">
+            <span class="btn-icon" aria-hidden="true">
+              <svg id="svg-pause" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="3" y="2.5" width="3.5" height="11" rx="1" />
+                <rect x="9.5" y="2.5" width="3.5" height="11" rx="1" />
+              </svg>
+              <svg id="svg-resume" class="hidden" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M4 2.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 4 13.25V2.75Z" />
+              </svg>
+            </span>
+            <span id="pause-label">Pause</span>
+          </button>
+
+          <button
+            id="btn-emergency-stop"
+            class="btn btn-danger"
+            type="button"
+            title="Immediately pause, abort in-flight actions, detach debuggers, and hide overlays"
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="3" width="10" height="10" rx="2" />
+            </svg>
+            <span>Emergency Stop</span>
+          </button>
+        </div>
+
+        <nav class="segmented-tabs" role="tablist" aria-label="Dashboard sections">
+          <button
+            id="tab-btn-activity"
+            class="tab-btn is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-activity"
+            data-tab="activity"
+          >
+            <span>Activity</span>
+            <span id="tab-badge-activity" class="tab-count">0</span>
+          </button>
+          <button
+            id="tab-btn-safety"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-safety"
+            data-tab="safety"
+          >
+            <span>Safety</span>
+            <span id="tab-badge-safety" class="tab-count hidden">0</span>
+          </button>
+          <button
+            id="tab-btn-connection"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-connection"
+            data-tab="connection"
+          >
+            <span>Connection</span>
+            <span id="tab-dot-connection" class="tab-alert-dot hidden" aria-hidden="true"></span>
+          </button>
+        </nav>
+      </header>
+
+      <section
+        id="confirm-banner"
+        class="confirm-banner hidden"
+        aria-live="assertive"
+        aria-label="Pending action confirmations"
+      ></section>
+
+      <section
+        id="dialog-banner"
+        class="dialog-banner hidden"
+        role="status"
+        aria-live="polite"
+        aria-label="Pending browser dialog"
+      >
+        <span class="dialog-dot" aria-hidden="true"></span>
+        <div class="dialog-content">
+          <div class="dialog-head">
+            <span id="dialog-banner-title" class="dialog-title">Browser dialog open</span>
+            <span id="dialog-banner-meta" class="chip chip-neutral mono hidden"></span>
+          </div>
+          <div id="dialog-banner-message" class="dialog-message"></div>
+        </div>
+      </section>
+
+      <main class="panels">
+        <!-- ACTIVITY TAB -->
+        <section
+          id="panel-activity"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-btn-activity"
+        >
+          <div id="replay-bar" class="replay-bar" aria-label="Session replay controls">
+            <div class="replay-info">
+              <span id="replay-dot" class="replay-dot" aria-hidden="true"></span>
+              <span id="replay-status-label" class="replay-label">Session Replay</span>
+              <span id="replay-frame-count" class="chip chip-neutral mono">0 frames</span>
+            </div>
+            <div class="replay-actions">
+              <button id="btn-replay-toggle" class="btn btn-xs btn-replay-record" type="button">
+                <span class="replay-btn-dot" aria-hidden="true"></span>
+                <span id="replay-toggle-label">Record</span>
+              </button>
+              <button
+                id="btn-replay-export"
+                class="btn btn-xs btn-subtle"
+                type="button"
+                disabled
+                title="Download standalone interactive HTML session replay"
+              >
+                Export HTML
+              </button>
+              <button
+                id="btn-replay-clear"
+                class="btn btn-xs btn-subtle"
+                type="button"
+                disabled
+                title="Clear recorded replay frames"
+              >
+                Clear
+              </button>
+            </div>
+            <div id="replay-feedback" class="replay-feedback hidden" role="status" aria-live="polite"></div>
+          </div>
+
+          <div class="activity-toolbar">
+            <div class="search-box">
+              <svg
+                class="search-icon"
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.4" />
+                <line x1="10.6" y1="10.6" x2="14" y2="14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <input
+                id="activity-search"
+                class="input search-input"
+                type="search"
+                placeholder="Filter by tool, domain, or summary..."
+                aria-label="Filter activity log"
+              />
+            </div>
+
+            <div class="activity-toolbar-actions">
+              <label class="filter-toggle">
+                <input id="activity-errors-only" type="checkbox" />
+                <span>Errors only</span>
+              </label>
+              <button id="btn-clear-logs" class="btn btn-subtle btn-xs" type="button">
+                Clear Log
+              </button>
+            </div>
+          </div>
+
+          <div id="activity-summary-bar" class="activity-summary-bar">
+            <span id="activity-showing-label">Showing 0 actions</span>
+          </div>
+
+          <div id="activity-timeline" class="timeline"></div>
+
+          <div id="activity-empty" class="empty-card">
+            <div class="empty-title" id="activity-empty-title">No browser actions recorded yet</div>
+            <div class="empty-desc" id="activity-empty-desc">
+              Live tool calls from Antigravity will stream here with timing, parameters, and results.
+            </div>
+          </div>
+        </section>
+
+        <!-- SAFETY TAB -->
+        <section
+          id="panel-safety"
+          class="tab-panel hidden"
+          role="tabpanel"
+          aria-labelledby="tab-btn-safety"
+        >
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Automation Guardrails</h2>
+              <span class="card-sub">Applied immediately to all tool calls</span>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-row" for="toggle-confirm-sensitive">
+                <div class="toggle-copy">
+                  <div class="toggle-label">Confirm Sensitive Actions</div>
+                  <div class="toggle-desc">
+                    Prompt before JavaScript execution, form submits, destructive clicks, or navigating to untrusted domains.
+                  </div>
+                </div>
+                <span class="switch">
+                  <input id="toggle-confirm-sensitive" type="checkbox" role="switch" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="toggle-auto-group">
+                <div class="toggle-copy">
+                  <div class="toggle-label">Auto-Group Agent Tabs</div>
+                  <div class="toggle-desc">
+                    Organize tabs opened by Antigravity into a dedicated purple "Antigravity" Chrome tab group.
+                  </div>
+                </div>
+                <span class="switch">
+                  <input id="toggle-auto-group" type="checkbox" role="switch" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="toggle-show-overlay">
+                <div class="toggle-copy">
+                  <div class="toggle-label">Show On-Page Control Overlay</div>
+                  <div class="toggle-desc">
+                    Display the glowing border, click ripples, and floating Pause/Stop pill on controlled tabs.
+                  </div>
+                </div>
+                <span class="switch">
+                  <input id="toggle-show-overlay" type="checkbox" role="switch" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Blocked Domains</h2>
+              <span id="blocked-count" class="chip chip-neutral">0</span>
+            </div>
+            <p class="card-help">
+              Block exact hosts (<code class="mono">mail.google.com</code>) or wildcards (<code class="mono">*.bank.com</code>). Antigravity cannot inspect or interact with matching pages.
+            </p>
+            <form id="form-block-domain" class="inline-form">
+              <input
+                id="input-block-domain"
+                class="input mono"
+                type="text"
+                placeholder="example.com or *.bank.com"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Domain pattern to block"
+              />
+              <button class="btn btn-subtle btn-sm" type="submit">Add</button>
+            </form>
+            <ul id="blocked-list" class="domain-list"></ul>
+            <div id="blocked-empty" class="list-empty">No blocked domains configured.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Trusted Domains</h2>
+              <span id="trusted-count" class="chip chip-neutral">0</span>
+            </div>
+            <p class="card-help">
+              Trusted domains skip navigation confirmation prompts when <strong>Confirm Sensitive Actions</strong> is enabled.
+            </p>
+            <form id="form-trust-domain" class="inline-form">
+              <input
+                id="input-trust-domain"
+                class="input mono"
+                type="text"
+                placeholder="github.com or *.localhost"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Domain pattern to trust"
+              />
+              <button class="btn btn-subtle btn-sm" type="submit">Add</button>
+            </form>
+            <ul id="trusted-list" class="domain-list"></ul>
+            <div id="trusted-empty" class="list-empty">No trusted domains added yet.</div>
+          </div>
+        </section>
+
+        <!-- CONNECTION TAB -->
+        <section
+          id="panel-connection"
+          class="tab-panel hidden"
+          role="tabpanel"
+          aria-labelledby="tab-btn-connection"
+        >
+          <div id="conn-error-banner" class="alert-banner alert-rose hidden" role="alert">
+            <div class="alert-title" id="conn-error-title">Bridge Connection Issue</div>
+            <div class="alert-body" id="conn-error-body"></div>
+            <div class="alert-hint" id="conn-error-hint"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Local Bridge Status</h2>
+              <button id="btn-reconnect-now" class="btn btn-subtle btn-xs" type="button">
+                Reconnect Now
+              </button>
+            </div>
+
+            <dl class="kv-grid">
+              <div class="kv-row">
+                <dt>Status</dt>
+                <dd id="conn-status-value">Disconnected</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Endpoint</dt>
+                <dd id="conn-endpoint-value" class="mono">ws://127.0.0.1:18792/ws</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Config Source</dt>
+                <dd id="conn-source-value">Not configured</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Auth Token</dt>
+                <dd id="conn-token-preview" class="mono">Not set</dd>
+              </div>
+              <div class="kv-row">
+                <dt>Agent Tab Group</dt>
+                <dd id="conn-group-value" class="mono">None</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">Bridge Configuration</h2>
+              <span class="card-sub">Loopback 127.0.0.1 only</span>
+            </div>
+
+            <form id="form-connection" class="conn-form">
+              <div class="field">
+                <label class="field-label" for="input-port">Bridge Port</label>
+                <input
+                  id="input-port"
+                  class="input mono"
+                  type="number"
+                  min="1024"
+                  max="65535"
+                  step="1"
+                  placeholder="18792"
+                />
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="input-token">Auth Token</label>
+                <div class="password-wrap">
+                  <input
+                    id="input-token"
+                    class="input mono"
+                    type="password"
+                    placeholder="Leave blank to keep existing token"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button
+                    id="btn-toggle-token-vis"
+                    class="btn btn-subtle btn-xs"
+                    type="button"
+                    aria-label="Show token"
+                    aria-pressed="false"
+                  >
+                    Show
+                  </button>
+                </div>
+                <span class="field-hint">
+                  Provisioned automatically via <code class="mono">scripts/install.sh</code> into <code class="mono">extension/config.local.json</code>.
+                </span>
+              </div>
+
+              <div id="conn-form-feedback" class="form-feedback hidden" role="status" aria-live="polite"></div>
+
+              <div class="form-actions">
+                <button class="btn btn-primary btn-sm" type="submit">
+                  Save &amp; Connect
+                </button>
+                <button
+                  id="btn-use-local-config"
+                  class="btn btn-subtle btn-sm"
+                  type="button"
+                  title="Discard manual storage override and load extension/config.local.json"
+                >
+                  Use Local Config File
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

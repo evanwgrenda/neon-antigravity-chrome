@@ -1,0 +1,13 @@
+{
+  "name": "antigravity-chrome",
+  "displayName": "Antigravity Chrome",
+  "description": "Control your real, live Google Chrome browser from Antigravity to inspect pages, navigate logged-in sessions, interact with forms, capture screenshots, and debug console or network issues with built-in safety guardrails.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Inspect my active Chrome tab, summarize the page, and list the key interactive controls",
+    "Check console errors and failed network requests on my current Chrome tab and diagnose the cause",
+    "Open a new tab in the Antigravity tab group, navigate to the target URL, and capture a screenshot"
+  ],
+  "author": "Antigravity"
+}

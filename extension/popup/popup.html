@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Antigravity Chrome</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="popup-shell">
+      <header class="header">
+        <div class="brand">
+          <img
+            class="brand-icon"
+            src="../assets/icon-48.png"
+            alt="Antigravity Chrome"
+            width="24"
+            height="24"
+          />
+          <div class="brand-text">
+            <h1 class="brand-title">Antigravity Chrome</h1>
+            <div class="status-row">
+              <span
+                id="status-pill"
+                class="status-pill status-disconnected"
+                role="status"
+                aria-live="polite"
+              >
+                <span class="status-dot" aria-hidden="true"></span>
+                <span id="status-label">Disconnected</span>
+              </span>
+              <span id="paused-chip" class="chip chip-amber hidden">Paused</span>
+            </div>
+          </div>
+        </div>
+        <button
+          id="btn-open-sidepanel"
+          class="icon-btn"
+          type="button"
+          title="Open Side Panel Dashboard"
+          aria-label="Open Side Panel Dashboard"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="1.5"
+              y="2.25"
+              width="13"
+              height="11.5"
+              rx="2.25"
+              stroke="currentColor"
+              stroke-width="1.35"
+            />
+            <line
+              x1="10.25"
+              y1="2.5"
+              x2="10.25"
+              y2="13.5"
+              stroke="currentColor"
+              stroke-width="1.35"
+            />
+          </svg>
+          <span>Panel</span>
+        </button>
+      </header>
+
+      <main class="content">
+        <section
+          id="confirmations-section"
+          class="confirm-stack hidden"
+          aria-live="assertive"
+          aria-label="Pending action confirmations"
+        ></section>
+
+        <div
+          id="dialog-strip"
+          class="dialog-strip hidden"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="dialog-dot" aria-hidden="true"></span>
+          <div class="dialog-body">
+            <span id="dialog-text" class="dialog-text"></span>
+          </div>
+        </div>
+
+        <section class="controls-row" aria-label="Automation controls">
+          <button id="btn-pause-toggle" class="btn btn-primary" type="button">
+            <span id="pause-icon" class="btn-icon" aria-hidden="true">
+              <svg id="svg-pause" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                <rect x="3" y="2.5" width="3.5" height="11" rx="1" />
+                <rect x="9.5" y="2.5" width="3.5" height="11" rx="1" />
+              </svg>
+              <svg id="svg-resume" class="hidden" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M4 2.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 4 13.25V2.75Z" />
+              </svg>
+            </span>
+            <span id="pause-label">Pause</span>
+          </button>
+
+          <button
+            id="btn-emergency-stop"
+            class="btn btn-danger"
+            type="button"
+            title="Immediately pause, abort in-flight actions, and detach debuggers"
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="3" y="3" width="10" height="10" rx="2" />
+            </svg>
+            <span>Stop</span>
+          </button>
+        </section>
+
+        <section class="card domain-card" aria-label="Current tab domain">
+          <div class="domain-info">
+            <div class="section-kicker">Current Tab</div>
+            <div class="domain-line">
+              <span id="current-domain" class="domain-host">Checking tab...</span>
+              <span id="domain-badge" class="chip chip-neutral hidden">Allowed</span>
+            </div>
+            <div id="domain-hint" class="domain-hint hidden"></div>
+          </div>
+          <button
+            id="btn-domain-toggle"
+            class="btn btn-subtle btn-sm"
+            type="button"
+            disabled
+          >
+            Block Domain
+          </button>
+        </section>
+
+        <section class="card activity-card" aria-label="Recent activity">
+          <div class="card-header">
+            <span class="section-kicker">Recent Activity</span>
+            <span id="activity-count" class="activity-meta">0 actions</span>
+          </div>
+          <ul id="activity-list" class="activity-list"></ul>
+          <div id="activity-empty" class="empty-state">
+            No browser actions yet.
+          </div>
+        </section>
+
+        <div id="error-strip" class="error-strip hidden" role="alert">
+          <span class="error-dot" aria-hidden="true"></span>
+          <span id="error-text" class="error-text"></span>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <div class="footer-meta">
+          <span id="footer-port" class="mono">127.0.0.1:18792</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span id="footer-source">Loading...</span>
+        </div>
+        <button id="btn-reconnect" class="btn-link hidden" type="button">
+          Reconnect
+        </button>
+      </footer>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
