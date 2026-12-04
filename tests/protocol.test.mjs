@@ -31,6 +31,8 @@ import {
   getMcpToolList,
   makeError,
   isValidChromeExtensionOrigin,
+  isValidBridgeHost,
+  isTailscaleHost,
   isRestrictedUrl,
   extractHostname,
   matchesDomainPattern,
@@ -63,7 +65,7 @@ function makeTempDir(prefix = 'agyc-proto-') {
   return dir;
 }
 
-test('shared/protocol.mjs exposes all 29 canonical tools with valid schemas', () => {
+test('shared/protocol.mjs exposes all 30 canonical tools with valid schemas', () => {
   assert.equal(PROTOCOL_VERSION, '1.0.0');
   assert.equal(PLUGIN_NAME, 'antigravity-chrome');
   assert.equal(MCP_SERVER_NAME, 'antigravity-chrome');
@@ -106,10 +108,11 @@ test('shared/protocol.mjs exposes all 29 canonical tools with valid schemas', ()
     'chrome_session_replay',
     'chrome_history_search',
     'chrome_bookmarks_search',
+    'chrome_request_handoff',
   ];
 
-  assert.equal(TOOLS.length, 29);
-  assert.equal(Object.values(TOOL_NAMES).length, 29);
+  assert.equal(TOOLS.length, 30);
+  assert.equal(Object.values(TOOL_NAMES).length, 30);
   assert.deepEqual(
     TOOLS.map((t) => t.name).sort(),
     [...expectedToolNames].sort()
@@ -124,7 +127,7 @@ test('shared/protocol.mjs exposes all 29 canonical tools with valid schemas', ()
   }
 
   const mcpTools = getMcpToolList();
-  assert.equal(mcpTools.length, 29);
+  assert.equal(mcpTools.length, 30);
   for (const t of mcpTools) {
     assert.deepEqual(Object.keys(t).sort(), ['description', 'inputSchema', 'name']);
     assert.equal('sensitive' in t, false);
@@ -591,4 +594,41 @@ test('extension/shared/protocol.mjs is byte-for-byte identical to shared/protoco
   const a = fs.readFileSync(canonicalPath);
   const b = fs.readFileSync(syncedPath);
   assert.equal(Buffer.compare(a, b), 0, 'extension/shared/protocol.mjs must be byte-identical to shared/protocol.mjs');
+});
+
+test('Tailscale/Remote bridge host helpers, chrome_request_handoff, and collapsed tabs_create contract', () => {
+  assert.equal(isValidBridgeHost('127.0.0.1'), true);
+  assert.equal(isValidBridgeHost('100.64.12.34'), true);
+  assert.equal(isValidBridgeHost('my-mac.tail1234.ts.net'), true);
+  assert.equal(isValidBridgeHost('ws://127.0.0.1:18792'), false);
+  assert.equal(isValidBridgeHost('100.64.1.1/ws'), false);
+  assert.equal(isValidBridgeHost(''), false);
+
+  assert.equal(isTailscaleHost('100.64.0.1'), true);
+  assert.equal(isTailscaleHost('100.127.255.254'), true);
+  assert.equal(isTailscaleHost('macbook.tail999.ts.net'), true);
+  assert.equal(isTailscaleHost('127.0.0.1'), false);
+  assert.equal(isTailscaleHost('100.63.0.1'), false);
+  assert.equal(isTailscaleHost('100.128.0.1'), false);
+
+  const okHandoff = validateToolArgs('chrome_request_handoff', {
+    reason: '2fa',
+    message: 'Enter your 2FA code and click Continue',
+    timeoutMs: 120000,
+  });
+  assert.equal(okHandoff.ok, true);
+
+  const badHandoff = validateToolArgs('chrome_request_handoff', { reason: '2fa' });
+  assert.equal(badHandoff.ok, false);
+
+  const badBatch = validateToolArgs('chrome_batch', {
+    steps: [{ action: 'chrome_request_handoff', params: { message: 'login' } }],
+  });
+  assert.equal(badBatch.ok, false);
+
+  const okCollapsed = validateToolArgs('chrome_tabs_create', {
+    url: 'https://example.com',
+    collapsed: true,
+  });
+  assert.equal(okCollapsed.ok, true);
 });

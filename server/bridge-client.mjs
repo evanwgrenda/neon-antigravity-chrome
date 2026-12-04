@@ -20,6 +20,7 @@ import {
   PROTOCOL_VERSION,
   DEFAULT_ACTION_TIMEOUT_MS,
   CONFIRMATION_TIMEOUT_MS,
+  HANDOFF_TIMEOUT_MS,
   ERROR_CODES,
   IPC_MSG_TYPES,
   EXTENSION_EVENTS,
@@ -367,17 +368,22 @@ export class BridgeClient extends EventEmitter {
     if (msg.type === IPC_MSG_TYPES.EVENT) {
       // Extend local safety timeout when bridge notifies of sensitive-action confirmation prompt
       if (
-        msg.event === EXTENSION_EVENTS.CONFIRMATION_REQUESTED &&
+        (msg.event === EXTENSION_EVENTS.CONFIRMATION_REQUESTED ||
+          msg.event === EXTENSION_EVENTS.HANDOFF_REQUESTED) &&
         msg.payload &&
         typeof msg.payload.clientRequestId === 'string'
       ) {
         const pending = this._pending.get(msg.payload.clientRequestId);
         if (pending) {
           clearTimeout(pending.timer);
+          const fallbackMs =
+            msg.event === EXTENSION_EVENTS.HANDOFF_REQUESTED
+              ? HANDOFF_TIMEOUT_MS
+              : CONFIRMATION_TIMEOUT_MS;
           const extended =
             (typeof msg.payload.extendedTimeoutMs === 'number' && msg.payload.extendedTimeoutMs > 0
               ? msg.payload.extendedTimeoutMs
-              : CONFIRMATION_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS;
+              : fallbackMs) + CLIENT_TIMEOUT_MARGIN_MS;
           pending.timer = setTimeout(pending.onTimeout, extended);
           pending.timer.unref?.();
         }

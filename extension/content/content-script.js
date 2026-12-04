@@ -45,9 +45,12 @@
     CS_ANNOTATE_SHOW: 'cs_annotate_show',
     CS_ANNOTATE_HIDE: 'cs_annotate_hide',
     CS_FRAME_OFFSET: 'cs_frame_offset',
+    CS_HANDOFF_PROMPT: 'cs_handoff_prompt',
+    CS_HANDOFF_DISMISS: 'cs_handoff_dismiss',
     CS_USER_PAUSE: 'cs_user_pause',
     CS_USER_STOP: 'cs_user_stop',
     CS_CONFIRM_RESPONSE: 'cs_confirm_response',
+    CS_HANDOFF_RESPONSE: 'cs_handoff_response',
   });
 
   const SKIP_TAGS = new Set([
@@ -2253,9 +2256,27 @@
       idleHideTimer: null,
       activeConfirmRequestId: null,
       confirmCountdownTimer: null,
+      activeHandoffRequestId: null,
+      handoffCountdownTimer: null,
+      handoffMode: false,
     };
 
     const sendConfirmDecision = (approved, trustDomain) => {
+      if (state.handoffMode) {
+        const reqId = state.activeHandoffRequestId;
+        if (!reqId) return;
+        dismissHandoffPrompt(reqId);
+        try {
+          chrome.runtime.sendMessage({
+            type: MSG.CS_HANDOFF_RESPONSE,
+            requestId: reqId,
+            resumed: Boolean(approved),
+          });
+        } catch {
+          // Ignore
+        }
+        return;
+      }
       const reqId = state.activeConfirmRequestId;
       if (!reqId) return;
       dismissConfirmPrompt(reqId);
@@ -2463,6 +2484,63 @@
     scheduleIdleHide();
   }
 
+  function showHandoffPrompt({ requestId, reason = 'custom', message = '', domain = '', timeoutMs = 300000 }) {
+    const state = ensureOverlay();
+    clearIdleHide();
+    if (state.handoffCountdownTimer !== null) {
+      clearInterval(state.handoffCountdownTimer);
+      state.handoffCountdownTimer = null;
+    }
+
+    state.handoffMode = true;
+    state.activeHandoffRequestId = requestId;
+    const titleNode = state.confirmCard.querySelector('.ag-confirm-title');
+    if (titleNode) {
+      titleNode.textContent = `Your Turn (${String(reason).toUpperCase()})`;
+    }
+    state.confirmMeta.textContent = domain ? `Human handoff on ${domain}` : 'Human handoff requested';
+    state.confirmSummary.textContent = message || 'Complete the manual step, then click Continue Agent.';
+    state.btnTrust.style.display = 'none';
+    state.btnApprove.textContent = 'Continue Agent';
+    state.btnDeny.textContent = 'Cancel';
+
+    const deadline = Date.now() + Math.max(5000, Number(timeoutMs) || 300000);
+    const updateCountdown = () => {
+      const remainingSec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      state.confirmTimer.textContent = `${remainingSec}s`;
+      if (remainingSec <= 0 && state.handoffCountdownTimer !== null) {
+        clearInterval(state.handoffCountdownTimer);
+        state.handoffCountdownTimer = null;
+      }
+    };
+    updateCountdown();
+    state.handoffCountdownTimer = setInterval(updateCountdown, 500);
+
+    state.confirmCard.classList.add('visible');
+  }
+
+  function dismissHandoffPrompt(requestId) {
+    if (!overlayState) return;
+    if (requestId && overlayState.activeHandoffRequestId && overlayState.activeHandoffRequestId !== requestId) {
+      return;
+    }
+    overlayState.activeHandoffRequestId = null;
+    overlayState.handoffMode = false;
+    if (overlayState.handoffCountdownTimer !== null) {
+      clearInterval(overlayState.handoffCountdownTimer);
+      overlayState.handoffCountdownTimer = null;
+    }
+    const titleNode = overlayState.confirmCard.querySelector('.ag-confirm-title');
+    if (titleNode) {
+      titleNode.textContent = 'Confirm Sensitive Action';
+    }
+    overlayState.btnTrust.style.display = '';
+    overlayState.btnApprove.textContent = 'Approve';
+    overlayState.btnDeny.textContent = 'Deny';
+    overlayState.confirmCard.classList.remove('visible');
+    scheduleIdleHide();
+  }
+
   // --- Chrome Runtime Message Listener ---
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -2549,6 +2627,16 @@
 
         case MSG.CS_CONFIRM_DISMISS:
           dismissConfirmPrompt(msg.requestId);
+          sendResponse({ ok: true });
+          return false;
+
+        case MSG.CS_HANDOFF_PROMPT:
+          showHandoffPrompt(msg);
+          sendResponse({ ok: true });
+          return false;
+
+        case MSG.CS_HANDOFF_DISMISS:
+          dismissHandoffPrompt(msg.requestId);
           sendResponse({ ok: true });
           return false;
 

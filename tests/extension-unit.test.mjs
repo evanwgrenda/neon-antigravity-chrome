@@ -167,3 +167,61 @@ test('SafetyManager.checkPreFlight: pause, restricted URL, and blocklist gates',
   assert.equal(p.error.code, ERROR_CODES.PAUSED_BY_USER);
   await sleep(700);
 });
+
+test('SafetyManager: Lend-a-Tab mode (TAB_NOT_LENT) and Human Handoff queue', async () => {
+  mock.reset();
+  const handoffEvents = [];
+  const safety = new SafetyManager({
+    onHandoffRequested: (info) => handoffEvents.push({ type: 'req', ...info }),
+    onHandoffResolved: (info) => handoffEvents.push({ type: 'res', ...info }),
+  });
+  await safety.init();
+
+  // Enable Lend-a-Tab only mode
+  await safety.updateSettings({ lendOnly: true, collapseAntigravityGroup: true });
+  assert.equal(safety.settings.lendOnly, true);
+  assert.equal(safety.settings.collapseAntigravityGroup, true);
+
+  const blocked = safety.checkPreFlight({
+    action: 'chrome_click',
+    tabId: 42,
+    tabUrl: 'https://example.com',
+    requiresTab: true,
+  });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.error.code, 'TAB_NOT_LENT');
+
+  // Lending tab 42 allows automation
+  safety.lendTab(42);
+  assert.equal(safety.isTabLent(42), true);
+  const allowed = safety.checkPreFlight({
+    action: 'chrome_click',
+    tabId: 42,
+    tabUrl: 'https://example.com',
+    requiresTab: true,
+  });
+  assert.equal(allowed.allowed, true);
+
+  // Revoking tab 42 blocks again
+  safety.unlendTab(42);
+  assert.equal(safety.isTabLent(42), false);
+
+  // Human handoff request & resolution
+  const p = safety.requestHandoff({
+    requestId: 'ho_1',
+    tabId: 42,
+    reason: '2fa',
+    message: 'Complete 2FA',
+    domain: 'example.com',
+    timeoutMs: 30000,
+  });
+  assert.equal(safety.getPendingHandoffs().length, 1);
+  assert.equal(handoffEvents[0].type, 'req');
+
+  safety.resolveHandoff('ho_1', { resumed: true });
+  const outcome = await p;
+  assert.equal(outcome.resumed, true);
+  assert.equal(safety.getPendingHandoffs().length, 0);
+  assert.equal(handoffEvents[1].type, 'res');
+  assert.equal(handoffEvents[1].resumed, true);
+});

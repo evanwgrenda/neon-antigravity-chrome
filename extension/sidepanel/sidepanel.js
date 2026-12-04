@@ -1,9 +1,11 @@
 import {
   CONFIRMATION_TIMEOUT_MS,
+  DEFAULT_HOST,
   DEFAULT_PORT,
   EXT_MSG_TYPES,
   TOOL_NAMES,
   extractHostname,
+  isValidBridgeHost,
 } from '../shared/protocol.mjs';
 
 const BATCH_ACTION = TOOL_NAMES.BATCH || 'chrome_batch';
@@ -51,6 +53,7 @@ const dirtyPanels = new Set(['activity', 'safety', 'connection']);
 /** @type {Array<{ timerEl: HTMLElement, barEl: HTMLElement, expiresAt: number, lastText: string, lastWidth: string }>} */
 let activeCountdownEntries = [];
 
+let hostInputDirty = false;
 let portInputDirty = false;
 let replayExportBusy = false;
 
@@ -116,6 +119,8 @@ const els = {
   // Safety
   toggleConfirmSensitive: document.getElementById('toggle-confirm-sensitive'),
   toggleAutoGroup: document.getElementById('toggle-auto-group'),
+  toggleCollapseGroup: document.getElementById('toggle-collapse-group'),
+  toggleLendOnly: document.getElementById('toggle-lend-only'),
   toggleShowOverlay: document.getElementById('toggle-show-overlay'),
   blockedCount: document.getElementById('blocked-count'),
   formBlockDomain: document.getElementById('form-block-domain'),
@@ -140,7 +145,9 @@ const els = {
   connTokenPreview: document.getElementById('conn-token-preview'),
   connGroupValue: document.getElementById('conn-group-value'),
   formConnection: document.getElementById('form-connection'),
+  inputHost: document.getElementById('input-host'),
   inputPort: document.getElementById('input-port'),
+  toggleUseTls: document.getElementById('toggle-use-tls'),
   inputToken: document.getElementById('input-token'),
   btnToggleTokenVis: document.getElementById('btn-toggle-token-vis'),
   connFormFeedback: document.getElementById('conn-form-feedback'),
@@ -715,22 +722,24 @@ function computeCountdownPercent(expiresAt) {
 
 function renderConfirmations(state) {
   const pending = Array.isArray(state.pendingConfirmations) ? state.pendingConfirmations : [];
-  const sig =
-    pending.length === 0
-      ? ''
-      : pending
-          .map(
-            (item) =>
-              `${item.requestId ?? ''}:${item.expiresAt ?? ''}:${item.action ?? ''}:${item.domain ?? ''}:${item.tabId ?? ''}:${item.summary ?? ''}`
-          )
-          .join('|');
+  const handoffs = Array.isArray(state.pendingHandoffs) ? state.pendingHandoffs : [];
+  const sig = [
+    ...pending.map(
+      (item) =>
+        `c:${item.requestId ?? ''}:${item.expiresAt ?? ''}:${item.action ?? ''}:${item.domain ?? ''}:${item.tabId ?? ''}:${item.summary ?? ''}`
+    ),
+    ...handoffs.map(
+      (h) =>
+        `h:${h.requestId ?? ''}:${h.expiresAt ?? ''}:${h.reason ?? ''}:${h.domain ?? ''}:${h.tabId ?? ''}:${h.message ?? ''}`
+    ),
+  ].join('|');
   if (sig === lastConfirmSig) return;
   lastConfirmSig = sig;
 
   clearChildren(els.confirmBanner);
   activeCountdownEntries = [];
 
-  if (pending.length === 0) {
+  if (pending.length === 0 && handoffs.length === 0) {
     els.confirmBanner.classList.add('hidden');
     stopCountdownTimer();
     return;
@@ -738,6 +747,74 @@ function renderConfirmations(state) {
 
   els.confirmBanner.classList.remove('hidden');
   const frag = document.createDocumentFragment();
+
+  for (const h of handoffs) {
+    const card = document.createElement('div');
+    card.className = 'confirm-card';
+
+    const header = document.createElement('div');
+    header.className = 'confirm-header';
+    const kicker = document.createElement('span');
+    kicker.className = 'confirm-kicker';
+    kicker.textContent = `Your Turn — Human Handoff (${String(h.reason || 'custom').toUpperCase()})`;
+    const expiresAt = typeof h.expiresAt === 'number' ? h.expiresAt : 0;
+    const initialText = formatCountdownRemaining(expiresAt);
+    const countdown = document.createElement('span');
+    countdown.className = 'confirm-countdown';
+    countdown.textContent = initialText;
+    header.append(kicker, countdown);
+
+    const summary = document.createElement('div');
+    summary.className = 'confirm-summary';
+    summary.textContent = h.message || 'Complete the manual step, then click Continue Agent.';
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'confirm-progress-track';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'confirm-progress-fill';
+    const initialWidth = `${computeCountdownPercent(expiresAt).toFixed(1)}%`;
+    progressFill.style.width = initialWidth;
+    progressTrack.appendChild(progressFill);
+    if (expiresAt > 0) {
+      activeCountdownEntries.push({
+        timerEl: countdown,
+        barEl: progressFill,
+        expiresAt,
+        lastText: initialText,
+        lastWidth: initialWidth,
+      });
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'confirm-actions';
+    const btnContinue = document.createElement('button');
+    btnContinue.type = 'button';
+    btnContinue.className = 'btn btn-xs btn-approve';
+    btnContinue.textContent = 'Continue Agent';
+    btnContinue.addEventListener('click', async () => {
+      btnContinue.disabled = true;
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_HANDOFF_DECISION,
+        requestId: h.requestId,
+        resumed: true,
+      });
+    });
+    const btnCancel = document.createElement('button');
+    btnCancel.type = 'button';
+    btnCancel.className = 'btn btn-xs btn-deny';
+    btnCancel.textContent = 'Cancel';
+    btnCancel.addEventListener('click', async () => {
+      btnCancel.disabled = true;
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_HANDOFF_DECISION,
+        requestId: h.requestId,
+        resumed: false,
+      });
+    });
+    actions.append(btnContinue, btnCancel);
+    card.append(header, summary, progressTrack, actions);
+    frag.appendChild(card);
+  }
 
   for (const item of pending) {
     const card = document.createElement('div');
@@ -1280,13 +1357,17 @@ function renderSafety(state) {
   const settings = state.settings || {};
   const confirmSensitive = Boolean(settings.confirmSensitive);
   const autoGroupTabs = settings.autoGroupTabs !== false;
+  const collapseAntigravityGroup = Boolean(settings.collapseAntigravityGroup);
+  const lendOnly = Boolean(settings.lendOnly);
   const showOverlay = settings.showOverlay !== false;
 
-  const settingsSig = `${confirmSensitive ? 1 : 0}|${autoGroupTabs ? 1 : 0}|${showOverlay ? 1 : 0}`;
+  const settingsSig = `${confirmSensitive ? 1 : 0}|${autoGroupTabs ? 1 : 0}|${collapseAntigravityGroup ? 1 : 0}|${lendOnly ? 1 : 0}|${showOverlay ? 1 : 0}`;
   if (settingsSig !== lastSafetySettingsSig) {
     lastSafetySettingsSig = settingsSig;
     els.toggleConfirmSensitive.checked = confirmSensitive;
     els.toggleAutoGroup.checked = autoGroupTabs;
+    if (els.toggleCollapseGroup) els.toggleCollapseGroup.checked = collapseAntigravityGroup;
+    if (els.toggleLendOnly) els.toggleLendOnly.checked = lendOnly;
     els.toggleShowOverlay.checked = showOverlay;
   }
 
@@ -1331,6 +1412,9 @@ function renderSafety(state) {
 
 function renderConnection(state) {
   const status = STATUS_LABELS[state.connectionStatus] ? state.connectionStatus : 'disconnected';
+  const host = typeof state.host === 'string' && state.host ? state.host : DEFAULT_HOST;
+  const useTls = Boolean(state.useTls);
+  const isTailscale = Boolean(state.isTailscale);
   const port = typeof state.port === 'number' && state.port > 0 ? state.port : DEFAULT_PORT;
   const configSource = state.configSource || 'none';
   const hasToken = Boolean(state.hasToken);
@@ -1339,18 +1423,25 @@ function renderConnection(state) {
     typeof state.controlledGroupId === 'number' ? `Group #${state.controlledGroupId}` : 'None';
   const lastError = typeof state.lastError === 'string' ? state.lastError.trim() : '';
 
-  const sig = `${status}|${port}|${configSource}|${hasToken ? 1 : 0}|${tokenPreview}|${groupText}|${lastError}`;
+  const sig = `${status}|${host}|${useTls ? 1 : 0}|${isTailscale ? 1 : 0}|${port}|${configSource}|${hasToken ? 1 : 0}|${tokenPreview}|${groupText}|${lastError}`;
   if (sig === lastConnectionSig) return;
   lastConnectionSig = sig;
 
-  setNodeText(els.connStatusValue, STATUS_LABELS[status]);
-  setNodeText(els.connEndpointValue, `ws://127.0.0.1:${port}/ws`);
+  const scheme = useTls ? 'wss' : 'ws';
+  setNodeText(els.connStatusValue, `${STATUS_LABELS[status]}${isTailscale ? ' (Tailscale)' : ''}`);
+  setNodeText(els.connEndpointValue, `${scheme}://${host}:${port}/ws`);
   setNodeText(els.connSourceValue, CONFIG_SOURCE_LABELS[configSource] || 'Not configured');
   setNodeText(els.connTokenPreview, tokenPreview);
   setNodeText(els.connGroupValue, groupText);
 
+  if (els.inputHost && !hostInputDirty && document.activeElement !== els.inputHost) {
+    els.inputHost.value = host;
+  }
   if (!portInputDirty && document.activeElement !== els.inputPort) {
     els.inputPort.value = String(port);
+  }
+  if (els.toggleUseTls) {
+    els.toggleUseTls.checked = useTls;
   }
 
   if (status === 'auth_error') {
@@ -1623,6 +1714,24 @@ function bindEvents() {
     });
   });
 
+  if (els.toggleCollapseGroup) {
+    els.toggleCollapseGroup.addEventListener('change', async () => {
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_UPDATE_SETTINGS,
+        collapseAntigravityGroup: els.toggleCollapseGroup.checked,
+      });
+    });
+  }
+
+  if (els.toggleLendOnly) {
+    els.toggleLendOnly.addEventListener('change', async () => {
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_UPDATE_SETTINGS,
+        lendOnly: els.toggleLendOnly.checked,
+      });
+    });
+  }
+
   els.toggleShowOverlay.addEventListener('change', async () => {
     await sendRuntimeMessage({
       type: EXT_MSG_TYPES.UI_UPDATE_SETTINGS,
@@ -1664,6 +1773,12 @@ function bindEvents() {
     showConnectionFeedback('Reconnect requested.');
   });
 
+  if (els.inputHost) {
+    els.inputHost.addEventListener('input', () => {
+      hostInputDirty = true;
+    });
+  }
+
   els.inputPort.addEventListener('input', () => {
     portInputDirty = true;
   });
@@ -1678,15 +1793,22 @@ function bindEvents() {
 
   els.formConnection.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const hostVal = els.inputHost ? els.inputHost.value.trim() || DEFAULT_HOST : DEFAULT_HOST;
+    if (!isValidBridgeHost(hostVal)) {
+      showConnectionFeedback('Host must be an IP (127.0.0.1, 100.x.y.z) or hostname (no ws:// prefix).', true);
+      return;
+    }
     const portVal = Number(els.inputPort.value);
-    if (!Number.isInteger(portVal) || portVal < 1024 || portVal > 65535) {
-      showConnectionFeedback('Port must be an integer between 1024 and 65535.', true);
+    if (!Number.isInteger(portVal) || portVal < 1 || portVal > 65535) {
+      showConnectionFeedback('Port must be an integer between 1 and 65535.', true);
       return;
     }
 
     const tokenVal = els.inputToken.value.trim();
     const payload = {
       type: EXT_MSG_TYPES.UI_UPDATE_CONNECTION,
+      host: hostVal,
+      useTls: els.toggleUseTls ? Boolean(els.toggleUseTls.checked) : false,
       port: portVal,
       useLocalConfig: false,
     };
@@ -1695,6 +1817,7 @@ function bindEvents() {
     }
 
     await sendRuntimeMessage(payload);
+    hostInputDirty = false;
     portInputDirty = false;
     els.inputToken.value = '';
     els.inputToken.type = 'password';
@@ -1704,6 +1827,7 @@ function bindEvents() {
   });
 
   els.btnUseLocalConfig.addEventListener('click', async () => {
+    hostInputDirty = false;
     portInputDirty = false;
     els.inputToken.value = '';
     await sendRuntimeMessage({

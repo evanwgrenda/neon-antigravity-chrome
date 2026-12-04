@@ -9,7 +9,9 @@ DEFAULT_PLUGIN_DIR="${HOME}/.gemini/config/plugins/${PLUGIN_NAME}"
 
 PLUGIN_DIR="${DEFAULT_PLUGIN_DIR}"
 ROTATE_TOKEN=0
+HOST_OVERRIDE=""
 PORT_OVERRIDE=""
+USE_TLS=0
 SKIP_EXTENSION_CONFIG=0
 
 usage() {
@@ -21,7 +23,9 @@ and install the Antigravity plugin bundle.
 
 Options:
   --rotate-token          Generate and write a fresh 256-bit auth token
-  --port <N>              Set the loopback WebSocket/HTTP bridge port (default: 18792)
+  --host <host>           Set bridge bind/connect host (default: 127.0.0.1; supports Tailscale IP / *.ts.net)
+  --port <N>              Set the WebSocket/HTTP bridge port (default: 18792)
+  --tls                   Connect extension over wss:// (e.g. Tailscale Serve HTTPS)
   --plugin-dir <path>     Target plugin install directory
                           (default: $HOME/.gemini/config/plugins/antigravity-chrome)
   --skip-extension-config Do not write extension/config.local.json (for CI/testing)
@@ -38,6 +42,22 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --rotate-token)
       ROTATE_TOKEN=1
+      shift
+      ;;
+    --host)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --host requires an IP or hostname argument." >&2
+        exit 2
+      fi
+      HOST_OVERRIDE="$2"
+      shift 2
+      ;;
+    --host=*)
+      HOST_OVERRIDE="${1#*=}"
+      shift
+      ;;
+    --tls)
+      USE_TLS=1
       shift
       ;;
     --port)
@@ -101,6 +121,8 @@ AGYC_NODE_BIN="${NODE_BIN}" \
 AGYC_PLUGIN_DIR="${PLUGIN_DIR}" \
 AGYC_DEFAULT_PLUGIN_DIR="${DEFAULT_PLUGIN_DIR}" \
 AGYC_ROTATE_TOKEN="${ROTATE_TOKEN}" \
+AGYC_HOST_OVERRIDE="${HOST_OVERRIDE}" \
+AGYC_USE_TLS="${USE_TLS}" \
 AGYC_PORT_OVERRIDE="${PORT_OVERRIDE}" \
 AGYC_SKIP_EXT_CONFIG="${SKIP_EXTENSION_CONFIG}" \
 "${NODE_BIN}" --input-type=module -e '
@@ -115,6 +137,8 @@ const nodeBin = process.env.AGYC_NODE_BIN;
 const rawPluginDir = process.env.AGYC_PLUGIN_DIR;
 const defaultPluginDir = path.resolve(process.env.AGYC_DEFAULT_PLUGIN_DIR);
 const rotateToken = process.env.AGYC_ROTATE_TOKEN === "1";
+const rawHost = process.env.AGYC_HOST_OVERRIDE;
+const useTls = process.env.AGYC_USE_TLS === "1";
 const rawPort = process.env.AGYC_PORT_OVERRIDE;
 const skipExtConfig = process.env.AGYC_SKIP_EXT_CONFIG === "1";
 
@@ -159,12 +183,18 @@ const configModUrl = pathToFileURL(path.join(repoRoot, "shared", "config.mjs")).
 const { ensureConfig, writeExtensionLocalConfig } = await import(configModUrl);
 
 const opts = { rotateToken };
+if (rawHost !== undefined && rawHost !== "") {
+  opts.host = rawHost;
+}
+if (useTls) {
+  opts.useTls = true;
+}
 if (rawPort !== undefined && rawPort !== "") {
   opts.port = Number(rawPort);
 }
 
 const cfg = ensureConfig(opts);
-console.log(`      Runtime config : ${cfg.configFile} (mode 0600, port ${cfg.port})`);
+console.log(`      Runtime config : ${cfg.configFile} (mode 0600, ${cfg.host}:${cfg.port}${cfg.useTls ? " wss" : ""})`);
 console.log(`      Auth token     : ${rotateToken ? "rotated" : "ready"} (256-bit, redacted)`);
 if (!cfg.socketPathValid) {
   console.warn(`      Warning        : Socket path exceeds OS sun_path limit (${cfg.socketPathBytes}/${cfg.socketPathMaxBytes} bytes): ${cfg.socketPath}`);
@@ -174,6 +204,8 @@ if (skipExtConfig) {
   console.log("      Extension cfg  : skipped (--skip-extension-config)");
 } else {
   const extCfgPath = writeExtensionLocalConfig(path.join(repoRoot, "extension"), {
+    host: cfg.host,
+    useTls: cfg.useTls,
     port: cfg.port,
     token: cfg.token,
   });

@@ -175,6 +175,62 @@ const safety = new SafetyManager({
     }
     scheduleUiBroadcast();
   },
+  onHandoffRequested: (info) => {
+    wsClient.send(
+      makeMessage(WS_MSG_TYPES.EVENT, {
+        event: EXTENSION_EVENTS.HANDOFF_REQUESTED,
+        payload: {
+          requestId: info.requestId,
+          tabId: info.tabId,
+          reason: info.reason,
+          message: info.message,
+          domain: info.domain,
+          expiresAt: info.expiresAt,
+        },
+      })
+    );
+
+    if (typeof info.tabId === 'number') {
+      activeOverlayTabs.add(info.tabId);
+      void trySendToContentScript(
+        info.tabId,
+        {
+          type: EXT_MSG_TYPES.CS_HANDOFF_PROMPT,
+          requestId: info.requestId,
+          reason: info.reason,
+          message: info.message,
+          domain: info.domain,
+          timeoutMs: Math.max(1_000, info.expiresAt - Date.now()),
+        },
+        { autoInject: true, frameId: 0 }
+      );
+    }
+    scheduleUiBroadcast();
+  },
+  onHandoffResolved: ({ requestId, resumed, tabId, reason }) => {
+    wsClient.send(
+      makeMessage(WS_MSG_TYPES.EVENT, {
+        event: EXTENSION_EVENTS.HANDOFF_RESOLVED,
+        payload: {
+          requestId,
+          resumed,
+          reason,
+        },
+      })
+    );
+
+    if (typeof tabId === 'number') {
+      void trySendToContentScript(
+        tabId,
+        {
+          type: EXT_MSG_TYPES.CS_HANDOFF_DISMISS,
+          requestId,
+        },
+        { frameId: 0 }
+      );
+    }
+    scheduleUiBroadcast();
+  },
 });
 
 const wsClient = new BridgeWsClient({
@@ -233,8 +289,13 @@ function buildUiStateSnapshot() {
     blockedDomains: safety.blockedDomains,
     trustedDomains: safety.trustedDomains,
     pendingConfirmations: safety.getPendingConfirmations(),
+    pendingHandoffs: safety.getPendingHandoffs(),
+    lentTabIds: safety.lentTabIds,
     actionLog: safety.actionLog,
     configSource: conn.configSource,
+    host: conn.host,
+    useTls: conn.useTls,
+    isTailscale: conn.isTailscale,
     port: conn.port,
     hasToken: conn.hasToken,
     tokenPreview: conn.tokenPreview,
@@ -851,6 +912,7 @@ async function captureReadPageSnapshot(
   const finalUrl = finalTab.url || finalTab.pendingUrl || '';
   const postNavSafety = safety.checkPreFlight({
     action: TOOL_NAMES.READ_PAGE,
+    tabId: finalTab.id,
     tabUrl: finalUrl,
     requiresTab: true,
   });
@@ -1097,9 +1159,20 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
     switch (action) {
       case TOOL_NAMES.TABS_LIST:
         data = await listTabs(args);
+        if (Array.isArray(data.tabs)) {
+          data.tabs = data.tabs.map((t) => ({
+            ...t,
+            lent: safety.isTabLent(t.tabId),
+          }));
+        }
+        data.lendOnly = safety.settings.lendOnly;
         break;
       case TOOL_NAMES.TABS_CREATE:
-        data = await createTab(args, { autoGroupTabs: safety.settings.autoGroupTabs });
+        data = await createTab(args, {
+          autoGroupTabs: safety.settings.autoGroupTabs,
+          collapseAntigravityGroup: safety.settings.collapseAntigravityGroup,
+        });
+        safety.lendTab(data.tabId);
         if (args.readPage === true) {
           const snap = await captureReadPageSnapshot(
             data.tabId,
@@ -1163,6 +1236,7 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
 
   const preFlight = safety.checkPreFlight({
     action,
+    tabId: tab.id,
     tabUrl,
     targetUrl,
     requiresTab: true,
@@ -1673,6 +1747,41 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
         break;
       }
 
+      case TOOL_NAMES.REQUEST_HANDOFF: {
+        // Focus the tab and detach CDP so Chrome's debugging infobar doesn't block 2FA/passkeys/login.
+        await focusTab({ tabId: tab.id, focusWindow: true }).catch(() => {});
+        await detachTab(tab.id).catch(() => {});
+        const handoffReason = args.reason || 'custom';
+        const handoffOutcome = await safety.requestHandoff({
+          requestId,
+          tabId: tab.id,
+          reason: handoffReason,
+          message: args.message,
+          domain,
+          timeoutMs: args.timeoutMs,
+        });
+        if (!handoffOutcome.resumed) {
+          const isTimeout = handoffOutcome.reason === 'timeout';
+          const err = new Error(
+            isTimeout
+              ? `Human handoff timed out waiting for user to continue on ${domain || 'tab'}.`
+              : `Human handoff cancelled by user (${handoffOutcome.reason || 'cancelled'}).`
+          );
+          err.code = isTimeout ? ERROR_CODES.TIMEOUT : ERROR_CODES.USER_DENIED_ACTION;
+          throw err;
+        }
+        const refreshed = await chrome.tabs.get(tab.id).catch(() => tab);
+        data = {
+          tabId: tab.id,
+          resumed: true,
+          reason: handoffReason,
+          elapsedMs: handoffOutcome.elapsedMs ?? 0,
+          url: refreshed?.url || tabUrl,
+          title: refreshed?.title || tab.title || '',
+        };
+        break;
+      }
+
       default:
         throw makeError(ERROR_CODES.UNKNOWN_TOOL, `Unknown tool: ${action}`);
     }
@@ -1753,6 +1862,7 @@ async function handleBridgeMessage(msg) {
         inFlightRequests.delete(id);
       }
       safety.cancelConfirmation(id, msg.reason || 'cancelled');
+      safety.resolveHandoff(id, { resumed: false, reason: msg.reason || 'cancelled' });
     }
     return;
   }
@@ -1891,6 +2001,8 @@ async function handleInternalMessage(msg, sender) {
       await safety.updateSettings({
         confirmSensitive: msg.confirmSensitive,
         autoGroupTabs: msg.autoGroupTabs,
+        collapseAntigravityGroup: msg.collapseAntigravityGroup,
+        lendOnly: msg.lendOnly,
         showOverlay: msg.showOverlay,
         blockedDomains: msg.blockedDomains,
         trustedDomains: msg.trustedDomains,
@@ -1904,6 +2016,8 @@ async function handleInternalMessage(msg, sender) {
 
     case EXT_MSG_TYPES.UI_UPDATE_CONNECTION: {
       await wsClient.updateConnectionConfig({
+        host: msg.host,
+        useTls: msg.useTls,
         port: msg.port,
         token: msg.token,
         useLocalConfig: msg.useLocalConfig,
@@ -1932,6 +2046,35 @@ async function handleInternalMessage(msg, sender) {
       );
       const snapshot = buildUiStateSnapshot();
       return { ok: true, resolved, ...snapshot, state: snapshot };
+    }
+
+    case EXT_MSG_TYPES.UI_HANDOFF_DECISION: {
+      const resolved = safety.resolveHandoff(String(msg.requestId || ''), {
+        resumed: Boolean(msg.resumed),
+        reason: msg.resumed ? 'user_continued' : 'user_cancelled',
+      });
+      const snapshot = buildUiStateSnapshot();
+      return { ok: true, resolved, ...snapshot, state: snapshot };
+    }
+
+    case EXT_MSG_TYPES.UI_LEND_TAB: {
+      const targetTabId =
+        typeof msg.tabId === 'number' ? msg.tabId : cachedActiveTab?.tabId;
+      if (typeof targetTabId === 'number') {
+        safety.lendTab(targetTabId);
+      }
+      const snapshot = buildUiStateSnapshot();
+      return { ok: true, ...snapshot, state: snapshot };
+    }
+
+    case EXT_MSG_TYPES.UI_UNLEND_TAB: {
+      const targetTabId =
+        typeof msg.tabId === 'number' ? msg.tabId : cachedActiveTab?.tabId;
+      if (typeof targetTabId === 'number') {
+        safety.unlendTab(targetTabId);
+      }
+      const snapshot = buildUiStateSnapshot();
+      return { ok: true, ...snapshot, state: snapshot };
     }
 
     case EXT_MSG_TYPES.UI_BLOCK_DOMAIN: {
@@ -1973,6 +2116,14 @@ async function handleInternalMessage(msg, sender) {
         Boolean(msg.approved),
         Boolean(msg.trustDomain)
       );
+      return { ok: true, resolved, tabId: sender?.tab?.id ?? null };
+    }
+
+    case EXT_MSG_TYPES.CS_HANDOFF_RESPONSE: {
+      const resolved = safety.resolveHandoff(String(msg.requestId || ''), {
+        resumed: Boolean(msg.resumed),
+        reason: msg.resumed ? 'user_continued' : 'user_cancelled',
+      });
       return { ok: true, resolved, tabId: sender?.tab?.id ?? null };
     }
 
@@ -2033,7 +2184,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     msg.type.startsWith('cs_') &&
     msg.type !== EXT_MSG_TYPES.CS_USER_PAUSE &&
     msg.type !== EXT_MSG_TYPES.CS_USER_STOP &&
-    msg.type !== EXT_MSG_TYPES.CS_CONFIRM_RESPONSE
+    msg.type !== EXT_MSG_TYPES.CS_CONFIRM_RESPONSE &&
+    msg.type !== EXT_MSG_TYPES.CS_HANDOFF_RESPONSE
   ) {
     return false;
   }
@@ -2073,6 +2225,7 @@ if (chrome.tabs?.onUpdated) {
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     activeOverlayTabs.delete(tabId);
+    safety.unlendTab(tabId);
     scheduleActiveTabRefresh();
   });
 }

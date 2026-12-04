@@ -16,6 +16,8 @@ import {
   WS_CLOSE_CODES,
   WS_MSG_TYPES,
   WS_PATH,
+  isTailscaleHost,
+  isValidBridgeHost,
   makeMessage,
   safeJsonParse,
 } from '../shared/protocol.mjs';
@@ -62,6 +64,8 @@ export class BridgeWsClient {
     this._connectionStatus = 'disconnected'; // 'connected' | 'connecting' | 'disconnected' | 'auth_error'
     this._configSource = 'none'; // 'local_file' | 'storage' | 'none'
     this._useLocalConfig = true;
+    this._host = DEFAULT_HOST;
+    this._useTls = false;
     this._port = DEFAULT_PORT;
     this._token = '';
     this._lastError = null;
@@ -97,12 +101,16 @@ export class BridgeWsClient {
     this._useLocalConfig = useLocalConfig;
 
     if (!useLocalConfig) {
+      const host = isValidBridgeHost(stored?.host) ? stored.host.trim() : DEFAULT_HOST;
+      const useTls = Boolean(stored?.useTls);
       const port = isValidPort(stored?.port) ? Number(stored.port) : DEFAULT_PORT;
       const token = typeof stored?.token === 'string' ? stored.token.trim() : '';
+      this._host = host;
+      this._useTls = useTls;
       this._port = port;
       this._token = token;
       this._configSource = token ? 'storage' : 'none';
-      return { port, token, configSource: this._configSource, useLocalConfig: false };
+      return { host, useTls, port, token, configSource: this._configSource, useLocalConfig: false };
     }
 
     // Attempt to read packaged `config.local.json` provisioned by scripts/install.sh.
@@ -113,24 +121,41 @@ export class BridgeWsClient {
         const parsed = await response.json();
         const localToken = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
         const localPort = isValidPort(parsed?.port) ? Number(parsed.port) : DEFAULT_PORT;
+        const localHost = isValidBridgeHost(parsed?.host) ? parsed.host.trim() : DEFAULT_HOST;
+        const localUseTls = Boolean(parsed?.useTls);
         if (localToken) {
+          this._host = localHost;
+          this._useTls = localUseTls;
           this._port = localPort;
           this._token = localToken;
           this._configSource = 'local_file';
-          return { port: localPort, token: localToken, configSource: 'local_file', useLocalConfig: true };
+          return {
+            host: localHost,
+            useTls: localUseTls,
+            port: localPort,
+            token: localToken,
+            configSource: 'local_file',
+            useLocalConfig: true,
+          };
         }
       }
     } catch {
       // Missing or unreadable config.local.json is expected before install.sh runs.
     }
 
-    // Fallback to chrome.storage.local + default port 18792.
+    // Fallback to chrome.storage.local + default host/port.
+    const fallbackHost = isValidBridgeHost(stored?.host) ? stored.host.trim() : DEFAULT_HOST;
+    const fallbackUseTls = Boolean(stored?.useTls);
     const fallbackPort = isValidPort(stored?.port) ? Number(stored.port) : DEFAULT_PORT;
     const fallbackToken = typeof stored?.token === 'string' ? stored.token.trim() : '';
+    this._host = fallbackHost;
+    this._useTls = fallbackUseTls;
     this._port = fallbackPort;
     this._token = fallbackToken;
     this._configSource = fallbackToken ? 'storage' : 'none';
     return {
+      host: fallbackHost,
+      useTls: fallbackUseTls,
       port: fallbackPort,
       token: fallbackToken,
       configSource: this._configSource,
@@ -157,6 +182,12 @@ export class BridgeWsClient {
 
     if (patch.useLocalConfig === true) {
       next.useLocalConfig = true;
+      if (typeof patch.host === 'string' && isValidBridgeHost(patch.host)) {
+        next.host = patch.host.trim();
+      }
+      if (typeof patch.useTls === 'boolean') {
+        next.useTls = patch.useTls;
+      }
       if (patch.port !== undefined && isValidPort(patch.port)) {
         next.port = Number(patch.port);
       }
@@ -164,8 +195,22 @@ export class BridgeWsClient {
         next.token = patch.token.trim();
       }
     } else {
-      if (patch.useLocalConfig === false || patch.port !== undefined || patch.token !== undefined) {
+      if (
+        patch.useLocalConfig === false ||
+        patch.host !== undefined ||
+        patch.useTls !== undefined ||
+        patch.port !== undefined ||
+        patch.token !== undefined
+      ) {
         next.useLocalConfig = patch.useLocalConfig === undefined ? false : Boolean(patch.useLocalConfig);
+      }
+      if (typeof patch.host === 'string' && isValidBridgeHost(patch.host)) {
+        next.host = patch.host.trim();
+      } else if (!isValidBridgeHost(next.host)) {
+        next.host = this._host || DEFAULT_HOST;
+      }
+      if (typeof patch.useTls === 'boolean') {
+        next.useTls = patch.useTls;
       }
       if (patch.port !== undefined && isValidPort(patch.port)) {
         next.port = Number(patch.port);
@@ -226,7 +271,9 @@ export class BridgeWsClient {
         this._connectionStatus = 'connecting';
         this._emitStateChange();
 
-        const wsUrl = `ws://${DEFAULT_HOST}:${config.port}${WS_PATH}`;
+        const scheme = config.useTls ? 'wss' : 'ws';
+        const wsHost = config.host || DEFAULT_HOST;
+        const wsUrl = `${scheme}://${wsHost}:${config.port}${WS_PATH}`;
         let ws;
         try {
           ws = new WebSocket(wsUrl);
@@ -361,6 +408,9 @@ export class BridgeWsClient {
     return {
       connectionStatus: this._connectionStatus,
       configSource: this._configSource,
+      host: this._host,
+      useTls: this._useTls,
+      isTailscale: isTailscaleHost(this._host),
       port: this._port,
       hasToken: Boolean(this._token),
       tokenPreview: maskToken(this._token),

@@ -98,13 +98,21 @@ export async function queryAntigravityGroups(windowId) {
  * @param {number} windowId
  * @returns {Promise<number | null>}
  */
-export async function ensureAntigravityGroup(tabId, windowId) {
+export async function ensureAntigravityGroup(tabId, windowId, options = {}) {
   if (!chrome.tabGroups?.query || !chrome.tabs?.group) return null;
+  const collapsed = Boolean(options.collapsed);
 
   const existing = await queryAntigravityGroups(windowId);
   if (existing.length > 0) {
     const groupId = existing[0].id;
     await chrome.tabs.group({ tabIds: [tabId], groupId });
+    if (collapsed && chrome.tabGroups?.update) {
+      try {
+        await chrome.tabGroups.update(groupId, { collapsed: true });
+      } catch {
+        // Ignore collapse failure if Chrome rejects collapsing an active tab's group
+      }
+    }
     cachedControlledGroupId = groupId;
     return groupId;
   }
@@ -117,6 +125,7 @@ export async function ensureAntigravityGroup(tabId, windowId) {
   await chrome.tabGroups.update(groupId, {
     title: ANTIGRAVITY_GROUP_TITLE,
     color: ANTIGRAVITY_GROUP_COLOR,
+    ...(collapsed ? { collapsed: true } : {}),
   });
   cachedControlledGroupId = groupId;
   return groupId;
@@ -233,9 +242,14 @@ export async function listTabs(params = {}) {
  */
 export async function createTab(params = {}, options = {}) {
   const targetUrl = typeof params.url === 'string' && params.url.trim() ? params.url.trim() : 'about:blank';
+  const shouldCollapse =
+    params.collapsed !== undefined
+      ? Boolean(params.collapsed)
+      : Boolean(options.collapseAntigravityGroup);
+
   const createProps = {
     url: targetUrl,
-    active: params.active === undefined ? true : Boolean(params.active),
+    active: params.active === undefined ? !shouldCollapse : Boolean(params.active),
   };
   if (typeof params.windowId === 'number') {
     createProps.windowId = params.windowId;
@@ -256,7 +270,9 @@ export async function createTab(params = {}, options = {}) {
 
   if (shouldGroup && tab.windowId !== undefined) {
     try {
-      const assigned = await ensureAntigravityGroup(tab.id, tab.windowId);
+      const assigned = await ensureAntigravityGroup(tab.id, tab.windowId, {
+        collapsed: shouldCollapse,
+      });
       if (typeof assigned === 'number') {
         groupId = assigned;
         inAntigravityGroup = true;

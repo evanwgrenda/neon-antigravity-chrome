@@ -28,6 +28,7 @@ export const HEARTBEAT_TIMEOUT_MS = 50_000;
 export const AUTH_TIMEOUT_MS = 5_000;
 export const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 export const CONFIRMATION_TIMEOUT_MS = 65_000;
+export const HANDOFF_TIMEOUT_MS = 300_000; // 5 minutes default for human 2FA/login handoff
 export const DEBUGGER_IDLE_DETACH_MS = 300_000; // 5 minutes
 export const OVERLAY_IDLE_HIDE_MS = 15_000;
 export const MAX_WS_PAYLOAD_BYTES = 32 * 1024 * 1024; // 32 MiB
@@ -54,6 +55,7 @@ export const ERROR_CODES = Object.freeze({
   DOMAIN_BLOCKED: 'DOMAIN_BLOCKED',
   RESTRICTED_URL: 'RESTRICTED_URL',
   USER_DENIED_ACTION: 'USER_DENIED_ACTION',
+  TAB_NOT_LENT: 'TAB_NOT_LENT',
   TAB_NOT_FOUND: 'TAB_NOT_FOUND',
   ELEMENT_NOT_FOUND: 'ELEMENT_NOT_FOUND',
   DEBUGGER_ATTACH_FAILED: 'DEBUGGER_ATTACH_FAILED',
@@ -89,6 +91,8 @@ export const EXTENSION_EVENTS = Object.freeze({
   STATE_UPDATE: 'state_update',
   CONFIRMATION_REQUESTED: 'confirmation_requested',
   CONFIRMATION_RESOLVED: 'confirmation_resolved',
+  HANDOFF_REQUESTED: 'handoff_requested',
+  HANDOFF_RESOLVED: 'handoff_resolved',
   ACTION_LOG: 'action_log',
 });
 
@@ -133,10 +137,13 @@ export const EXT_MSG_TYPES = Object.freeze({
   CS_ANNOTATE_SHOW: 'cs_annotate_show',
   CS_ANNOTATE_HIDE: 'cs_annotate_hide',
   CS_FRAME_OFFSET: 'cs_frame_offset',
+  CS_HANDOFF_PROMPT: 'cs_handoff_prompt',
+  CS_HANDOFF_DISMISS: 'cs_handoff_dismiss',
   // Content Script -> Service Worker
   CS_USER_PAUSE: 'cs_user_pause',
   CS_USER_STOP: 'cs_user_stop',
   CS_CONFIRM_RESPONSE: 'cs_confirm_response',
+  CS_HANDOFF_RESPONSE: 'cs_handoff_response',
   // UI (Popup / Side Panel) <-> Service Worker
   UI_GET_STATE: 'ui_get_state',
   UI_SET_PAUSED: 'ui_set_paused',
@@ -146,6 +153,9 @@ export const EXT_MSG_TYPES = Object.freeze({
   UI_RECONNECT: 'ui_reconnect',
   UI_CLEAR_LOGS: 'ui_clear_logs',
   UI_CONFIRM_DECISION: 'ui_confirm_decision',
+  UI_HANDOFF_DECISION: 'ui_handoff_decision',
+  UI_LEND_TAB: 'ui_lend_tab',
+  UI_UNLEND_TAB: 'ui_unlend_tab',
   UI_BLOCK_DOMAIN: 'ui_block_domain',
   UI_UNBLOCK_DOMAIN: 'ui_unblock_domain',
   UI_REPLAY_ACTION: 'ui_replay_action',
@@ -193,6 +203,8 @@ export const TOOL_NAMES = Object.freeze({
   SESSION_REPLAY: 'chrome_session_replay',
   HISTORY_SEARCH: 'chrome_history_search',
   BOOKMARKS_SEARCH: 'chrome_bookmarks_search',
+  // Human-in-the-Loop Handoff
+  REQUEST_HANDOFF: 'chrome_request_handoff',
 });
 
 const MODIFIER_ENUM = ['Alt', 'Control', 'Meta', 'Shift'];
@@ -261,6 +273,10 @@ export const TOOLS = Object.freeze([
         inAntigravityGroup: {
           type: 'boolean',
           description: 'Whether to add the new tab to the Antigravity tab group. Defaults to the extension setting (true).',
+        },
+        collapsed: {
+          type: 'boolean',
+          description: 'If true, keep the Antigravity tab group collapsed in the background (defaults to the extension collapseAntigravityGroup setting).',
         },
         readPage: {
           type: 'boolean',
@@ -1333,6 +1349,41 @@ export const TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
+  {
+    name: TOOL_NAMES.REQUEST_HANDOFF,
+    description:
+      'Pause automation and hand the tab to the human user to complete a login, 2FA, passkey, CAPTCHA, or payment step. Focuses the tab, detaches the debugger so the infobar disappears, displays an interactive "Your turn — click Continue" card, and resumes when the user clicks Continue.',
+    readOnly: false,
+    requiresTab: true,
+    sensitive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: {
+          type: 'integer',
+          description: 'Optional target tab ID. Defaults to the active controllable tab.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['login', '2fa', 'passkey', 'captcha', 'payment', 'custom'],
+          description: 'Category of manual step needed from the user. Defaults to "custom".',
+        },
+        message: {
+          type: 'string',
+          minLength: 1,
+          description: 'Clear instruction shown to the user explaining what to complete before clicking Continue.',
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 5000,
+          maximum: 600000,
+          description: 'Maximum milliseconds to wait for the user to click Continue. Defaults to 300000 (5 minutes).',
+        },
+      },
+      required: ['message'],
+      additionalProperties: false,
+    },
+  },
 ]);
 
 export const TOOLS_BY_NAME = Object.freeze(
@@ -1381,6 +1432,49 @@ export function parseFrameRef(ref) {
     return { frameId: Number(match[1]), localRef: match[2] };
   }
   return { frameId: 0, localRef: ref };
+}
+
+/**
+ * Validate a bridge host string (loopback, IPv4, Tailscale 100.x.y.z / *.ts.net, or hostname).
+ * Rejects URLs with schemes, slashes, or whitespace.
+ * @param {unknown} host
+ * @returns {boolean}
+ */
+export function isValidBridgeHost(host) {
+  if (typeof host !== 'string') return false;
+  const trimmed = host.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  if (/[\s/:@#?]/.test(trimmed)) return false;
+  if (trimmed === 'localhost' || trimmed === '127.0.0.1' || trimmed === '0.0.0.0') return true;
+  // IPv4
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(trimmed)) {
+    return trimmed.split('.').every((n) => {
+      const v = Number(n);
+      return Number.isInteger(v) && v >= 0 && v <= 255;
+    });
+  }
+  // Hostname (RFC 1123, including Tailscale MagicDNS *.ts.net)
+  return /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(
+    trimmed
+  );
+}
+
+/**
+ * Detect whether a host belongs to a Tailscale tailnet (CGNAT 100.64.0.0/10 or *.ts.net).
+ * @param {unknown} host
+ * @returns {boolean}
+ */
+export function isTailscaleHost(host) {
+  if (typeof host !== 'string') return false;
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed.endsWith('.ts.net')) return true;
+  const m = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(trimmed);
+  if (!m) return false;
+  const second = Number(m[1]);
+  const third = Number(m[2]);
+  const fourth = Number(m[3]);
+  return second >= 64 && second <= 127 && third <= 255 && fourth <= 255;
 }
 
 /**
@@ -1703,6 +1797,9 @@ function validateToolSemantics(toolName, args) {
         }
         if (step.action === TOOL_NAMES.SESSION_REPLAY) {
           return `arguments.steps[${i}].action cannot be "${TOOL_NAMES.SESSION_REPLAY}"`;
+        }
+        if (step.action === TOOL_NAMES.REQUEST_HANDOFF) {
+          return `arguments.steps[${i}].action cannot be "${TOOL_NAMES.REQUEST_HANDOFF}"`;
         }
         const stepTool = TOOLS_BY_NAME[step.action];
         if (!stepTool) {

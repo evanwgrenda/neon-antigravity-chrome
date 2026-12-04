@@ -14,6 +14,7 @@
 
 import {
   ERROR_CODES,
+  HANDOFF_TIMEOUT_MS,
   MAX_ACTION_LOG_ENTRIES,
   TOOL_NAMES,
   extractHostname,
@@ -33,6 +34,8 @@ const STORAGE_KEYS = Object.freeze({
 const DEFAULT_SETTINGS = Object.freeze({
   confirmSensitive: false,
   autoGroupTabs: true,
+  collapseAntigravityGroup: false,
+  lendOnly: false,
   showOverlay: true,
 });
 
@@ -154,6 +157,12 @@ export class SafetyManager {
 
     /** @type {Map<string, { requestId: string, action: string, summary: string, domain: string, tabId: number | null, expiresAt: number, timer: ReturnType<typeof setTimeout>, resolve: (res: { approved: boolean, reason?: string }) => void }>} */
     this._pendingConfirmations = new Map();
+
+    /** @type {Map<string, { requestId: string, tabId: number | null, reason: string, message: string, domain: string, startedAt: number, expiresAt: number, timer: ReturnType<typeof setTimeout>, resolve: (res: { resumed: boolean, reason?: string }) => void }>} */
+    this._pendingHandoffs = new Map();
+
+    /** @type {Set<number>} */
+    this._lentTabIds = new Set();
   }
 
   async init() {
@@ -175,6 +184,8 @@ export class SafetyManager {
               stored[STORAGE_KEYS.SETTINGS].autoGroupTabs === undefined
                 ? DEFAULT_SETTINGS.autoGroupTabs
                 : Boolean(stored[STORAGE_KEYS.SETTINGS].autoGroupTabs),
+            collapseAntigravityGroup: Boolean(stored[STORAGE_KEYS.SETTINGS].collapseAntigravityGroup),
+            lendOnly: Boolean(stored[STORAGE_KEYS.SETTINGS].lendOnly),
             showOverlay:
               stored[STORAGE_KEYS.SETTINGS].showOverlay === undefined
                 ? DEFAULT_SETTINGS.showOverlay
@@ -239,12 +250,112 @@ export class SafetyManager {
     return out;
   }
 
+  get lentTabIds() {
+    return [...this._lentTabIds];
+  }
+
+  isTabLent(tabId) {
+    return typeof tabId === 'number' && this._lentTabIds.has(tabId);
+  }
+
+  lendTab(tabId) {
+    if (typeof tabId !== 'number' || !Number.isInteger(tabId)) return this.lentTabIds;
+    if (!this._lentTabIds.has(tabId)) {
+      this._lentTabIds.add(tabId);
+      this._hooks.onStateChange?.('policy');
+    }
+    return this.lentTabIds;
+  }
+
+  unlendTab(tabId) {
+    if (typeof tabId !== 'number') return this.lentTabIds;
+    if (this._lentTabIds.delete(tabId)) {
+      this._hooks.onStateChange?.('policy');
+    }
+    return this.lentTabIds;
+  }
+
+  getPendingHandoffs() {
+    const out = [];
+    for (const item of this._pendingHandoffs.values()) {
+      out.push({
+        requestId: item.requestId,
+        tabId: item.tabId,
+        reason: item.reason,
+        message: item.message,
+        domain: item.domain,
+        expiresAt: item.expiresAt,
+      });
+    }
+    return out;
+  }
+
+  requestHandoff({ requestId, tabId = null, reason = 'custom', message, domain = '', timeoutMs = HANDOFF_TIMEOUT_MS }) {
+    const waitMs = Math.max(5_000, Math.min(600_000, Number(timeoutMs) || HANDOFF_TIMEOUT_MS));
+    const startedAt = Date.now();
+    const expiresAt = startedAt + waitMs;
+
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.resolveHandoff(requestId, { resumed: false, reason: 'timeout' });
+      }, waitMs);
+
+      this._pendingHandoffs.set(requestId, {
+        requestId,
+        tabId,
+        reason,
+        message,
+        domain,
+        startedAt,
+        expiresAt,
+        timer,
+        resolve,
+      });
+
+      this._hooks.onHandoffRequested?.({
+        requestId,
+        tabId,
+        reason,
+        message,
+        domain,
+        expiresAt,
+      });
+    });
+  }
+
+  resolveHandoff(requestId, { resumed = false, reason } = {}) {
+    const item = this._pendingHandoffs.get(requestId);
+    if (!item) return false;
+    this._pendingHandoffs.delete(requestId);
+    clearTimeout(item.timer);
+    const elapsedMs = Date.now() - item.startedAt;
+
+    this._hooks.onHandoffResolved?.({
+      requestId,
+      resumed: Boolean(resumed),
+      tabId: item.tabId,
+      reason: reason || (resumed ? 'user_continued' : 'user_cancelled'),
+    });
+
+    item.resolve({ resumed: Boolean(resumed), reason, elapsedMs });
+    return true;
+  }
+
+  cancelAllHandoffs(reason = 'cancelled') {
+    for (const requestId of [...this._pendingHandoffs.keys()]) {
+      this.resolveHandoff(requestId, { resumed: false, reason });
+    }
+  }
+
   getBridgeSettingsSummary() {
     return {
       confirmSensitive: this._settings.confirmSensitive,
       autoGroupTabs: this._settings.autoGroupTabs,
+      collapseAntigravityGroup: this._settings.collapseAntigravityGroup,
+      lendOnly: this._settings.lendOnly,
       showOverlay: this._settings.showOverlay,
       blockedDomainsCount: this._blockedDomains.length,
+      lentTabCount: this._lentTabIds.size,
     };
   }
 
@@ -256,6 +367,7 @@ export class SafetyManager {
     await this._persist({ [STORAGE_KEYS.PAUSED]: this._paused });
     if (this._paused) {
       this.cancelAllConfirmations('paused');
+      this.cancelAllHandoffs('paused');
     }
     this._hooks.onStateChange?.('policy');
     return this._paused;
@@ -283,6 +395,14 @@ export class SafetyManager {
     }
     if (typeof patch.autoGroupTabs === 'boolean') {
       this._settings.autoGroupTabs = patch.autoGroupTabs;
+      settingsChanged = true;
+    }
+    if (typeof patch.collapseAntigravityGroup === 'boolean') {
+      this._settings.collapseAntigravityGroup = patch.collapseAntigravityGroup;
+      settingsChanged = true;
+    }
+    if (typeof patch.lendOnly === 'boolean') {
+      this._settings.lendOnly = patch.lendOnly;
       settingsChanged = true;
     }
     if (typeof patch.showOverlay === 'boolean') {
@@ -448,7 +568,7 @@ export class SafetyManager {
    * }} ctx
    * @returns {{ allowed: true } | { allowed: false, error: ReturnType<typeof makeError> }}
    */
-  checkPreFlight({ action, tabUrl, targetUrl, requiresTab = false }) {
+  checkPreFlight({ action, tabId, tabUrl, targetUrl, requiresTab = false }) {
     if (action === TOOL_NAMES.STATUS) {
       return { allowed: true };
     }
@@ -460,6 +580,23 @@ export class SafetyManager {
         error: makeError(
           ERROR_CODES.PAUSED_BY_USER,
           'Antigravity Chrome is currently paused by the user.'
+        ),
+      };
+    }
+
+    // Stage 1b: Lend-a-Tab Mode Check
+    if (
+      this._settings.lendOnly &&
+      requiresTab &&
+      typeof tabId === 'number' &&
+      !this._lentTabIds.has(tabId)
+    ) {
+      return {
+        allowed: false,
+        error: makeError(
+          ERROR_CODES.TAB_NOT_LENT,
+          `Tab ${tabId} has not been lent to Antigravity. Click "Lend This Tab" in the extension popup or disable Lend-a-Tab mode.`,
+          { tabId }
         ),
       };
     }

@@ -125,14 +125,25 @@
             </div>
             <div id="domain-hint" class="domain-hint hidden"></div>
           </div>
-          <button
-            id="btn-domain-toggle"
-            class="btn btn-subtle btn-sm"
-            type="button"
-            disabled
-          >
-            Block Domain
-          </button>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button
+              id="btn-lend-toggle"
+              class="btn btn-subtle btn-sm"
+              type="button"
+              disabled
+              title="Explicitly lend or revoke this tab for Antigravity"
+            >
+              Lend Tab
+            </button>
+            <button
+              id="btn-domain-toggle"
+              class="btn btn-subtle btn-sm"
+              type="button"
+              disabled
+            >
+              Block Domain
+            </button>
+          </div>
         </section>
 
         <section class="card activity-card" aria-label="Recent activity">

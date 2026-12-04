@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DEFAULT_HOST, DEFAULT_PORT } from './protocol.mjs';
+import { DEFAULT_HOST, DEFAULT_PORT, isValidBridgeHost } from './protocol.mjs';
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 export const DEFAULT_LOG_LEVEL = 'info';
@@ -151,6 +151,19 @@ export function loadConfig(env = process.env) {
   const paths = getConfigPaths(env);
   const fileCfg = readConfigFile(paths.configFile);
 
+  const hostFromFile =
+    typeof fileCfg.host === 'string' && isValidBridgeHost(fileCfg.host)
+      ? fileCfg.host.trim()
+      : DEFAULT_HOST;
+  const hostFromEnv =
+    typeof env.ANTIGRAVITY_CHROME_HOST === 'string' && isValidBridgeHost(env.ANTIGRAVITY_CHROME_HOST)
+      ? env.ANTIGRAVITY_CHROME_HOST.trim()
+      : '';
+  const host = hostFromEnv || hostFromFile;
+
+  const useTlsRaw = env.ANTIGRAVITY_CHROME_USE_TLS ?? fileCfg.useTls;
+  const useTls = useTlsRaw === true || useTlsRaw === 'true' || useTlsRaw === '1';
+
   const portFromFile = parsePort(fileCfg.port, DEFAULT_PORT);
   const port = parsePort(env.ANTIGRAVITY_CHROME_PORT, portFromFile);
 
@@ -169,7 +182,8 @@ export function loadConfig(env = process.env) {
 
   return {
     ...paths,
-    host: DEFAULT_HOST,
+    host,
+    useTls,
     port,
     token,
     idleTimeoutMs,
@@ -226,12 +240,21 @@ export function ensureConfig(options = {}) {
       ? generateToken()
       : options.token || envToken || existingToken || generateToken();
 
+  const hostCandidate =
+    options.host ?? env.ANTIGRAVITY_CHROME_HOST ?? existing.host ?? DEFAULT_HOST;
+  const host = isValidBridgeHost(hostCandidate) ? String(hostCandidate).trim() : DEFAULT_HOST;
+
+  const useTlsCandidate = options.useTls ?? env.ANTIGRAVITY_CHROME_USE_TLS ?? existing.useTls;
+  const useTls = useTlsCandidate === true || useTlsCandidate === 'true' || useTlsCandidate === '1';
+
   const port = parsePort(
     options.port ?? env.ANTIGRAVITY_CHROME_PORT ?? existing.port,
     DEFAULT_PORT
   );
 
   const persisted = {
+    host,
+    ...(useTls ? { useTls: true } : {}),
     port,
     token,
     createdAt: typeof existing.createdAt === 'string' ? existing.createdAt : new Date().toISOString(),
@@ -257,7 +280,13 @@ export function writeExtensionLocalConfig(extensionDir, config) {
     throw new Error('config.token is required');
   }
   const targetFile = path.join(extensionDir, 'config.local.json');
+  const host =
+    typeof config.host === 'string' && isValidBridgeHost(config.host)
+      ? config.host.trim()
+      : DEFAULT_HOST;
   const payload = {
+    host,
+    ...(config.useTls ? { useTls: true } : {}),
     port: parsePort(config.port, DEFAULT_PORT),
     token: config.token,
     provisionedAt: new Date().toISOString(),

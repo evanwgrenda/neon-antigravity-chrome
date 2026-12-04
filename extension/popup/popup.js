@@ -1,4 +1,5 @@
 import {
+  DEFAULT_HOST,
   DEFAULT_PORT,
   EXT_MSG_TYPES,
   TOOL_NAMES,
@@ -68,6 +69,7 @@ const els = {
   currentDomain: document.getElementById('current-domain'),
   domainBadge: document.getElementById('domain-badge'),
   domainHint: document.getElementById('domain-hint'),
+  btnLendToggle: document.getElementById('btn-lend-toggle'),
   btnDomainToggle: document.getElementById('btn-domain-toggle'),
   activityCount: document.getElementById('activity-count'),
   activityList: document.getElementById('activity-list'),
@@ -411,22 +413,18 @@ function renderStatus(state) {
 
 function renderConfirmations(state) {
   const pending = Array.isArray(state.pendingConfirmations) ? state.pendingConfirmations : [];
-  const sig =
-    pending.length === 0
-      ? ''
-      : pending
-          .map(
-            (item) =>
-              `${item.requestId ?? ''}:${item.expiresAt ?? ''}:${item.action ?? ''}:${item.domain ?? ''}:${item.summary ?? ''}`
-          )
-          .join('|');
+  const handoffs = Array.isArray(state.pendingHandoffs) ? state.pendingHandoffs : [];
+  const sig = [
+    ...pending.map((i) => `c:${i.requestId ?? ''}:${i.expiresAt ?? ''}`),
+    ...handoffs.map((h) => `h:${h.requestId ?? ''}:${h.expiresAt ?? ''}`),
+  ].join('|');
   if (sig === lastConfirmSig) return;
   lastConfirmSig = sig;
 
   clearChildren(els.confirmationsSection);
   activeCountdownTimers = [];
 
-  if (pending.length === 0) {
+  if (pending.length === 0 && handoffs.length === 0) {
     els.confirmationsSection.classList.add('hidden');
     stopCountdownTimer();
     return;
@@ -434,6 +432,59 @@ function renderConfirmations(state) {
 
   els.confirmationsSection.classList.remove('hidden');
   const frag = document.createDocumentFragment();
+
+  for (const h of handoffs) {
+    const card = document.createElement('div');
+    card.className = 'confirm-card';
+    const head = document.createElement('div');
+    head.className = 'confirm-head';
+    const title = document.createElement('span');
+    title.className = 'confirm-title';
+    title.textContent = `Your Turn (${String(h.reason || 'handoff').toUpperCase()})`;
+    const timer = document.createElement('span');
+    timer.className = 'confirm-timer';
+    const expiresAt = typeof h.expiresAt === 'number' ? h.expiresAt : 0;
+    const initTxt = formatCountdownRemaining(expiresAt);
+    timer.textContent = initTxt;
+    if (expiresAt > 0) {
+      activeCountdownTimers.push({ el: timer, expiresAt, lastText: initTxt });
+    }
+    head.append(title, timer);
+
+    const summary = document.createElement('div');
+    summary.className = 'confirm-summary';
+    summary.textContent = h.message || 'Complete the manual step, then click Continue.';
+
+    const actions = document.createElement('div');
+    actions.className = 'confirm-actions';
+    const btnContinue = document.createElement('button');
+    btnContinue.type = 'button';
+    btnContinue.className = 'btn btn-xs btn-approve';
+    btnContinue.textContent = 'Continue Agent';
+    btnContinue.addEventListener('click', async () => {
+      btnContinue.disabled = true;
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_HANDOFF_DECISION,
+        requestId: h.requestId,
+        resumed: true,
+      });
+    });
+    const btnCancel = document.createElement('button');
+    btnCancel.type = 'button';
+    btnCancel.className = 'btn btn-xs btn-deny';
+    btnCancel.textContent = 'Cancel';
+    btnCancel.addEventListener('click', async () => {
+      btnCancel.disabled = true;
+      await sendRuntimeMessage({
+        type: EXT_MSG_TYPES.UI_HANDOFF_DECISION,
+        requestId: h.requestId,
+        resumed: false,
+      });
+    });
+    actions.append(btnContinue, btnCancel);
+    card.append(head, summary, actions);
+    frag.appendChild(card);
+  }
 
   for (const item of pending) {
     const card = document.createElement('div');
@@ -762,17 +813,30 @@ function renderRecentActivity(state) {
 }
 
 function renderFooterAndError(state) {
+  const host = typeof state.host === 'string' && state.host ? state.host : DEFAULT_HOST;
   const port = typeof state.port === 'number' && state.port > 0 ? state.port : DEFAULT_PORT;
+  const isTailscale = Boolean(state.isTailscale);
   const sourceKey = state.configSource || 'none';
   const status = state.connectionStatus || 'disconnected';
   const hasToken = Boolean(state.hasToken);
   const rawErr = typeof state.lastError === 'string' ? state.lastError.trim() : '';
 
-  const sig = `${port}|${sourceKey}|${status}|${hasToken ? 1 : 0}|${rawErr}`;
+  const lentTabIds = Array.isArray(state.lentTabIds) ? state.lentTabIds : [];
+  const activeTabId = currentTab?.id ?? state.activeTab?.tabId ?? null;
+  if (els.btnLendToggle) {
+    const canLend = typeof activeTabId === 'number';
+    const isLent = canLend && lentTabIds.includes(activeTabId);
+    els.btnLendToggle.disabled = !canLend;
+    els.btnLendToggle.dataset.tabId = canLend ? String(activeTabId) : '';
+    els.btnLendToggle.dataset.lent = isLent ? '1' : '0';
+    setNodeText(els.btnLendToggle, isLent ? 'Revoke Tab' : 'Lend Tab');
+  }
+
+  const sig = `${host}|${port}|${isTailscale ? 1 : 0}|${sourceKey}|${status}|${hasToken ? 1 : 0}|${rawErr}`;
   if (sig === lastFooterSig) return;
   lastFooterSig = sig;
 
-  setNodeText(els.footerPort, `127.0.0.1:${port}`);
+  setNodeText(els.footerPort, `${host}:${port}${isTailscale ? ' (TS)' : ''}`);
   setNodeText(els.footerSource, CONFIG_SOURCE_LABELS[sourceKey] || 'Not configured');
 
   const needsReconnect = status === 'disconnected' || status === 'auth_error';
@@ -931,6 +995,18 @@ function bindEvents() {
       type: EXT_MSG_TYPES.UI_EMERGENCY_STOP,
     });
   });
+
+  if (els.btnLendToggle) {
+    els.btnLendToggle.addEventListener('click', async () => {
+      const tabId = Number(els.btnLendToggle.dataset.tabId);
+      if (!Number.isInteger(tabId)) return;
+      const isLent = els.btnLendToggle.dataset.lent === '1';
+      await sendRuntimeMessage({
+        type: isLent ? EXT_MSG_TYPES.UI_UNLEND_TAB : EXT_MSG_TYPES.UI_LEND_TAB,
+        tabId,
+      });
+    });
+  }
 
   els.btnDomainToggle.addEventListener('click', async () => {
     const action = els.btnDomainToggle.dataset.action;

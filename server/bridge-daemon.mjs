@@ -21,6 +21,7 @@ import {
   AUTH_TIMEOUT_MS,
   DEFAULT_ACTION_TIMEOUT_MS,
   CONFIRMATION_TIMEOUT_MS,
+  HANDOFF_TIMEOUT_MS,
   MAX_WS_PAYLOAD_BYTES,
   WS_CLOSE_CODES,
   ERROR_CODES,
@@ -28,6 +29,8 @@ import {
   EXTENSION_EVENTS,
   IPC_MSG_TYPES,
   TOOL_NAMES,
+  isTailscaleHost,
+  isValidBridgeHost,
   makeError,
   makeMessage,
   safeJsonParse,
@@ -202,8 +205,11 @@ function defaultExtensionSettings() {
   return {
     confirmSensitive: false,
     autoGroupTabs: true,
+    collapseAntigravityGroup: false,
+    lendOnly: false,
     showOverlay: true,
     blockedDomainsCount: 0,
+    lentTabCount: 0,
   };
 }
 
@@ -212,9 +218,16 @@ function normalizeSettings(raw, prev = defaultExtensionSettings()) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   if (typeof raw.confirmSensitive === 'boolean') base.confirmSensitive = raw.confirmSensitive;
   if (typeof raw.autoGroupTabs === 'boolean') base.autoGroupTabs = raw.autoGroupTabs;
+  if (typeof raw.collapseAntigravityGroup === 'boolean') {
+    base.collapseAntigravityGroup = raw.collapseAntigravityGroup;
+  }
+  if (typeof raw.lendOnly === 'boolean') base.lendOnly = raw.lendOnly;
   if (typeof raw.showOverlay === 'boolean') base.showOverlay = raw.showOverlay;
   if (typeof raw.blockedDomainsCount === 'number' && Number.isFinite(raw.blockedDomainsCount)) {
     base.blockedDomainsCount = raw.blockedDomainsCount;
+  }
+  if (typeof raw.lentTabCount === 'number' && Number.isFinite(raw.lentTabCount)) {
+    base.lentTabCount = raw.lentTabCount;
   }
   return base;
 }
@@ -398,6 +411,8 @@ export async function startBridgeDaemon(options = {}) {
   const getStatus = () => ({
     bridgeConnected: true,
     bridgePid: process.pid,
+    host,
+    isTailscale: isTailscaleHost(host),
     port: wsServer.port,
     extensionConnected: Boolean(activeExtension && activeExtension.isOpen),
     extensionId: extState.extensionId,
@@ -411,6 +426,8 @@ export async function startBridgeDaemon(options = {}) {
   const getHealth = () => ({
     ok: true,
     protocolVersion: PROTOCOL_VERSION,
+    host,
+    isTailscale: isTailscaleHost(host),
     extensionConnected: Boolean(activeExtension && activeExtension.isOpen),
     extensionVersion: extState.extensionVersion,
     paused: extState.paused,
@@ -710,7 +727,10 @@ export async function startBridgeDaemon(options = {}) {
             return;
           }
 
-          if (eventName === EXTENSION_EVENTS.CONFIRMATION_REQUESTED) {
+          if (
+            eventName === EXTENSION_EVENTS.CONFIRMATION_REQUESTED ||
+            eventName === EXTENSION_EVENTS.HANDOFF_REQUESTED
+          ) {
             const requestId = payload.requestId;
             if (typeof requestId === 'string') {
               const pending = pendingRequests.get(requestId);
@@ -720,7 +740,11 @@ export async function startBridgeDaemon(options = {}) {
                   typeof payload.expiresAt === 'number'
                     ? Math.max(0, payload.expiresAt - Date.now()) + 5_000
                     : 0;
-                const extendedTimeoutMs = Math.max(confirmationTimeoutMs, expiresRemaining);
+                const floorTimeout =
+                  eventName === EXTENSION_EVENTS.HANDOFF_REQUESTED
+                    ? HANDOFF_TIMEOUT_MS + 5_000
+                    : confirmationTimeoutMs;
+                const extendedTimeoutMs = Math.max(floorTimeout, expiresRemaining);
                 pending.timer = setTimeout(
                   () => handleRequestTimeout(pending, extendedTimeoutMs),
                   extendedTimeoutMs
@@ -729,7 +753,7 @@ export async function startBridgeDaemon(options = {}) {
 
                 pending.client.send(
                   makeMessage(IPC_MSG_TYPES.EVENT, {
-                    event: EXTENSION_EVENTS.CONFIRMATION_REQUESTED,
+                    event: eventName,
                     payload: {
                       ...payload,
                       clientRequestId: pending.clientReqId,
@@ -742,14 +766,17 @@ export async function startBridgeDaemon(options = {}) {
             return;
           }
 
-          if (eventName === EXTENSION_EVENTS.CONFIRMATION_RESOLVED) {
+          if (
+            eventName === EXTENSION_EVENTS.CONFIRMATION_RESOLVED ||
+            eventName === EXTENSION_EVENTS.HANDOFF_RESOLVED
+          ) {
             const requestId = payload.requestId;
             if (typeof requestId === 'string') {
               const pending = pendingRequests.get(requestId);
               if (pending) {
                 pending.client.send(
                   makeMessage(IPC_MSG_TYPES.EVENT, {
-                    event: EXTENSION_EVENTS.CONFIRMATION_RESOLVED,
+                    event: eventName,
                     payload: {
                       ...payload,
                       clientRequestId: pending.clientReqId,
@@ -1247,7 +1274,24 @@ function isExecutedDirectly() {
 }
 
 if (isExecutedDirectly()) {
-  startBridgeDaemon({ handleSignals: true, exitOnIdle: true })
+  const cliOptions = { handleSignals: true, exitOnIdle: true };
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--host' && argv[i + 1]) {
+      const h = argv[++i].trim();
+      if (!isValidBridgeHost(h)) {
+        process.stderr.write(`[antigravity-chrome:bridge] [error] Invalid --host value: ${h}\n`);
+        process.exit(1);
+      }
+      cliOptions.host = h;
+    } else if (argv[i] === '--port' && argv[i + 1]) {
+      const p = Number(argv[++i]);
+      if (Number.isInteger(p) && p >= 0 && p <= 65535) {
+        cliOptions.port = p;
+      }
+    }
+  }
+  startBridgeDaemon(cliOptions)
     .then((daemon) => {
       if (daemon.alreadyRunning) {
         process.exit(0);

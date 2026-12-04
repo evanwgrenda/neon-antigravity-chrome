@@ -43,8 +43,9 @@ test('full E2E: MCP stdio -> auto-started bridge -> WS auth/replacement -> tool 
 
     const listRes = await mcp1.request('tools/list');
     assert.equal(listRes.result.tools.length, TOOLS.length);
-    assert.equal(listRes.result.tools.length, 29);
+    assert.equal(listRes.result.tools.length, 30);
     assert.ok(listRes.result.tools.some((t) => t.name === 'chrome_batch'), 'tools/list must include chrome_batch');
+    assert.ok(listRes.result.tools.some((t) => t.name === 'chrome_request_handoff'), 'tools/list must include chrome_request_handoff');
 
     const unknownMethod = await mcp1.request('nonexistent/method');
     assert.equal(unknownMethod.error.code, -32601);

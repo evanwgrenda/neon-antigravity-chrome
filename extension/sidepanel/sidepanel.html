@@ -256,6 +256,32 @@
                 </span>
               </label>
 
+              <label class="toggle-row" for="toggle-collapse-group">
+                <div class="toggle-copy">
+                  <div class="toggle-label">Collapse Agent Tab Group</div>
+                  <div class="toggle-desc">
+                    Keep agent-created tabs tucked in a collapsed background group out of your way.
+                  </div>
+                </div>
+                <span class="switch">
+                  <input id="toggle-collapse-group" type="checkbox" role="switch" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="toggle-lend-only">
+                <div class="toggle-copy">
+                  <div class="toggle-label">Lend-a-Tab Only Mode</div>
+                  <div class="toggle-desc">
+                    Restrict automation strictly to tabs you explicitly lend (via Popup) or tabs opened by Antigravity.
+                  </div>
+                </div>
+                <span class="switch">
+                  <input id="toggle-lend-only" type="checkbox" role="switch" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+
               <label class="toggle-row" for="toggle-show-overlay">
                 <div class="toggle-copy">
                   <div class="toggle-label">Show On-Page Control Overlay</div>
@@ -368,22 +394,42 @@
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">Bridge Configuration</h2>
-              <span class="card-sub">Loopback 127.0.0.1 only</span>
+              <span class="card-sub">Loopback or Tailscale tailnet</span>
             </div>
 
             <form id="form-connection" class="conn-form">
+              <div class="field">
+                <label class="field-label" for="input-host">Bridge Host (Local or Tailscale)</label>
+                <input
+                  id="input-host"
+                  class="input mono"
+                  type="text"
+                  placeholder="127.0.0.1 or 100.x.y.z / mac.tail.ts.net"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <span class="field-hint">
+                  Use <code class="mono">127.0.0.1</code> locally, or your Tailscale IP / MagicDNS hostname for remote agents.
+                </span>
+              </div>
+
               <div class="field">
                 <label class="field-label" for="input-port">Bridge Port</label>
                 <input
                   id="input-port"
                   class="input mono"
                   type="number"
-                  min="1024"
+                  min="1"
                   max="65535"
                   step="1"
                   placeholder="18792"
                 />
               </div>
+
+              <label class="filter-toggle" for="toggle-use-tls">
+                <input id="toggle-use-tls" type="checkbox" />
+                <span>Use WSS (TLS / Tailscale Serve)</span>
+              </label>
 
               <div class="field">
                 <label class="field-label" for="input-token">Auth Token</label>

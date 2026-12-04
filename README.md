@@ -4,7 +4,8 @@
 
 - **Zero external npm dependencies**: Pure Node.js ESM (`>= 20`) and vanilla MV3 JavaScript/HTML/CSS for instant startup and offline reliability.
 - **Multi-session local bridge**: Multiple Antigravity conversations share a single live Chrome connection via an auto-started singleton bridge daemon (`~/.antigravity-chrome/bridge.sock`).
-- **Complete real-browser toolkit (29 MCP tools)**: Shadow DOM & iframe piercing (`f<frameId>_ref_<N>`), Set-of-Mark annotated & element-cropped screenshots, local file uploads, download waiting, smooth drag-and-drop, native JS dialog handling, mobile/tablet/dark-mode device emulation, network response body inspection, interactive HTML session replay, and Chrome history & bookmarks search.
+- **Complete real-browser toolkit (30 MCP tools)**: Shadow DOM & iframe piercing (`f<frameId>_ref_<N>`), Set-of-Mark annotated & element-cropped screenshots, local file uploads, download waiting, smooth drag-and-drop, native JS dialog handling, mobile/tablet/dark-mode device emulation, network response body inspection, interactive HTML session replay, Chrome history & bookmarks search, and human-in-the-loop 2FA/login handoffs (`chrome_request_handoff`).
+- **Tailscale remote bridge, Lend-a-Tab & collapsed groups**: Optional `--host <tailscale-ip>` / WSS support so remote agents on your tailnet can drive your local Chrome window, 1-click **Lend Tab** opt-in isolation, and auto-collapsed background Antigravity tab groups.
 - **Low-latency fast path**: Single-round-trip `chrome_batch` (1–20 steps), `readPage: true` on tab creation & navigation, `viewportOnly: true` SPA page snapshots, fast JPEG screenshots (`quality: 75`), `domcontentloaded` navigation default, `TCP_NODELAY` & O(n) NDJSON/WebSocket framing, async bridge warmup, and 5-minute CDP idle-detach reuse.
 
 ---
@@ -41,7 +42,7 @@ node scripts/doctor.mjs
 
 ---
 
-## Tool Catalog (29 MCP Tools)
+## Tool Catalog (30 MCP Tools)
 
 | Category | Tool | Purpose |
 | :--- | :--- | :--- |
@@ -74,6 +75,7 @@ node scripts/doctor.mjs
 | **Replay & Data** | `chrome_session_replay` | Start, stop, inspect, clear, or export standalone interactive HTML/JSON session replay filmstrips |
 | | `chrome_history_search` | Search Chrome browsing history by title/URL query and optional time range |
 | | `chrome_bookmarks_search` | Search saved Chrome bookmarks by title or URL query |
+| **Handoff** | `chrome_request_handoff` | Pause for human login/2FA/passkey/CAPTCHA/payment, focus tab, detach debugger, and resume when the user clicks Continue |
 
 ---
 
