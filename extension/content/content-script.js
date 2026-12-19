@@ -1013,8 +1013,143 @@
     };
   }
 
+  const FAST_CLICK_SELECTOR =
+    'button, a[href], input, select, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [onclick], [tabindex]';
+
+  function scoreCandidateForText(el, lowerQuery, fallbackScan) {
+    if (!el || isOverlayNode(el) || !isElementVisible(el)) return -1;
+    const tag = el.tagName.toLowerCase();
+    const role = getElementRole(el);
+    const interactive = classifyInteractivity(el, role, false) > 0;
+    if (fallbackScan && !interactive) {
+      if (tag === 'body' || tag === 'html' || el.children.length > 6) return -1;
+    }
+
+    const name = getAccessibleName(el).toLowerCase();
+    const text = normalizeWhitespace(el.textContent || '').toLowerCase();
+    const placeholder = (el.getAttribute('placeholder') || '').toLowerCase();
+    const title = (el.getAttribute('title') || '').toLowerCase();
+    const val = String(getElementValue(el) ?? '').toLowerCase();
+
+    let matchScore = 0;
+    if (name === lowerQuery || text === lowerQuery) matchScore = 100;
+    else if (name.startsWith(lowerQuery) || text.startsWith(lowerQuery)) matchScore = 60;
+    else if (name.includes(lowerQuery)) matchScore = 40;
+    else if (placeholder.includes(lowerQuery) || title.includes(lowerQuery)) matchScore = 30;
+    else if (val.includes(lowerQuery)) matchScore = 25;
+    else if (text.includes(lowerQuery)) {
+      const penalty = Math.min(20, Math.floor(text.length / 40));
+      matchScore = Math.max(5, 25 - penalty);
+    } else {
+      return -1;
+    }
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return -1;
+    return matchScore + (interactive ? 10 : 1);
+  }
+
+  function findInteractiveElementByText(query) {
+    const lowerQuery = String(query || '').trim().toLowerCase();
+    if (!lowerQuery) return null;
+
+    let bestEl = null;
+    let bestScore = -1;
+    const fastCandidates = querySelectorAllDeep(FAST_CLICK_SELECTOR, true);
+    for (const el of fastCandidates) {
+      const score = scoreCandidateForText(el, lowerQuery, false);
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+        if (score >= 110) break;
+      }
+    }
+    if (bestEl) return bestEl;
+
+    const allCandidates = collectAllElements(document.body || document.documentElement, [], true);
+    for (const el of allCandidates) {
+      const score = scoreCandidateForText(el, lowerQuery, true);
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+    return bestEl;
+  }
+
+  function resolveTargetElement({ ref, text, selector, x, y }) {
+    if (ref) {
+      const el = resolveElementByRef(ref);
+      if (!el) {
+        return {
+          error: {
+            code: 'ELEMENT_NOT_FOUND',
+            message: `Element ${ref} no longer exists on the page. Re-run chrome_read_page or chrome_find.`,
+          },
+        };
+      }
+      return { el, resolvedRef: ref };
+    }
+
+    if (selector) {
+      let el = null;
+      try {
+        const direct = document.querySelector(selector);
+        if (direct && !isOverlayNode(direct) && isElementVisible(direct)) {
+          el = direct;
+        } else {
+          const deepMatches = querySelectorAllDeep(selector, true);
+          el = deepMatches.find((node) => !isOverlayNode(node) && isElementVisible(node)) || direct || deepMatches[0] || null;
+        }
+      } catch (err) {
+        return {
+          error: {
+            code: 'INVALID_PARAMS',
+            message: `Invalid CSS selector "${selector}": ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+      if (!el || isOverlayNode(el)) {
+        return {
+          error: {
+            code: 'ELEMENT_NOT_FOUND',
+            message: `No visible element matches selector "${selector}".`,
+          },
+        };
+      }
+      return { el, resolvedRef: getOrAssignRef(el) };
+    }
+
+    if (text) {
+      const el = findInteractiveElementByText(text);
+      if (!el) {
+        return {
+          error: {
+            code: 'ELEMENT_NOT_FOUND',
+            message: `No visible clickable element matches text "${text}".`,
+          },
+        };
+      }
+      return { el, resolvedRef: getOrAssignRef(el) };
+    }
+
+    if (typeof x === 'number' && typeof y === 'number') {
+      const el = document.elementFromPoint(x, y);
+      return { el: el && !isOverlayNode(el) ? el : null, resolvedRef: null };
+    }
+
+    return {
+      error: {
+        code: 'INVALID_PARAMS',
+        message: 'Target requires ref, text, selector, or coordinates.',
+      },
+    };
+  }
+
   function handleResolveRef({
     ref,
+    text,
+    selector,
     x,
     y,
     scrollIntoView = true,
@@ -1033,7 +1168,7 @@
       return { ok: true, data: { cleared: true } };
     }
 
-    if (checkActiveFormControl && !ref) {
+    if (checkActiveFormControl && !ref && !text && !selector) {
       const active = document.activeElement;
       if (!active || active === document.body || active === document.documentElement || isOverlayNode(active)) {
         return {
@@ -1059,28 +1194,13 @@
       };
     }
 
-    let el = null;
-    if (ref) {
-      el = resolveElementByRef(ref);
-      if (!el) {
-        return {
-          ok: false,
-          error: {
-            code: 'ELEMENT_NOT_FOUND',
-            message: `Element ${ref} no longer exists on the page. Re-run chrome_read_page or chrome_find.`,
-          },
-        };
-      }
-    } else if (typeof x === 'number' && typeof y === 'number') {
-      el = document.elementFromPoint(x, y);
-      if (!el || isOverlayNode(el)) {
-        return { ok: true, data: null };
-      }
-    } else {
-      return {
-        ok: false,
-        error: { code: 'INVALID_PARAMS', message: 'cs_resolve_ref requires ref or coordinates.' },
-      };
+    const resolved = resolveTargetElement({ ref, text, selector, x, y });
+    if (resolved.error) {
+      return { ok: false, error: resolved.error };
+    }
+    const el = resolved.el;
+    if (!el) {
+      return { ok: true, data: null };
     }
 
     let uploadMarker = null;
@@ -1243,28 +1363,21 @@
     };
   }
 
-  function handleDomClick({ ref, x, y, button = 'left', clickCount = 1 }) {
-    let el = ref ? resolveElementByRef(ref) : null;
-    if (ref && !el) {
-      return {
-        ok: false,
-        error: {
-          code: 'ELEMENT_NOT_FOUND',
-          message: `Element ${ref} no longer exists on the page.`,
-        },
-      };
+  function handleDomClick({
+    ref,
+    text,
+    selector,
+    x,
+    y,
+    button = 'left',
+    clickCount = 1,
+    scrollIntoView = true,
+  }) {
+    const resolved = resolveTargetElement({ ref, text, selector, x, y });
+    if (resolved.error) {
+      return { ok: false, error: resolved.error };
     }
-
-    let cx = x;
-    let cy = y;
-    if (el) {
-      const rect = getRectSummary(el);
-      cx = rect.cx;
-      cy = rect.cy;
-    } else if (typeof cx === 'number' && typeof cy === 'number') {
-      el = document.elementFromPoint(cx, cy);
-    }
-
+    const el = resolved.el;
     if (!el || isOverlayNode(el)) {
       return {
         ok: false,
@@ -1274,6 +1387,21 @@
         },
       };
     }
+
+    let rect = getRectSummary(el);
+    if (scrollIntoView && (ref || text || selector)) {
+      const outOfView =
+        rect.top < 0 ||
+        rect.left < 0 ||
+        rect.bottom > window.innerHeight ||
+        rect.right > window.innerWidth;
+      if (outOfView && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        rect = getRectSummary(el);
+      }
+    }
+    const cx = typeof x === 'number' && !ref && !text && !selector ? x : rect.cx;
+    const cy = typeof y === 'number' && !ref && !text && !selector ? y : rect.cy;
 
     const buttonIndex = button === 'right' ? 2 : button === 'middle' ? 1 : 0;
     const common = {
@@ -1289,7 +1417,7 @@
 
     try {
       if (typeof (/** @type {HTMLElement} */ (el).focus) === 'function') {
-        /** @type {HTMLElement} */ (el).focus();
+        /** @type {HTMLElement} */ (el).focus({ preventScroll: true });
       }
       for (let i = 1; i <= clickCount; i++) {
         el.dispatchEvent(new PointerEvent('pointerdown', { ...common, detail: i }));
@@ -1297,7 +1425,11 @@
         el.dispatchEvent(new PointerEvent('pointerup', { ...common, detail: i }));
         el.dispatchEvent(new MouseEvent('mouseup', { ...common, detail: i }));
         if (button === 'left') {
-          el.dispatchEvent(new MouseEvent('click', { ...common, detail: i }));
+          if (i === 1 && clickCount === 1 && typeof (/** @type {HTMLElement} */ (el).click) === 'function') {
+            /** @type {HTMLElement} */ (el).click();
+          } else {
+            el.dispatchEvent(new MouseEvent('click', { ...common, detail: i }));
+          }
         } else if (button === 'right') {
           el.dispatchEvent(new MouseEvent('contextmenu', { ...common, detail: i }));
         }
@@ -1311,15 +1443,16 @@
       }
     }
 
+    const resultRef = resolved.resolvedRef || ref;
     return {
       ok: true,
       data: {
         x: cx ?? 0,
         y: cy ?? 0,
-        ...(ref ? { ref } : {}),
+        ...(resultRef ? { ref: resultRef } : {}),
         button,
         clickCount,
-        method: 'dom_fallback',
+        method: 'dom',
         target: {
           tag: el.tagName.toLowerCase(),
           role: getElementRole(el),

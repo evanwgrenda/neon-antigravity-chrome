@@ -573,7 +573,7 @@ export const TOOLS = Object.freeze([
   {
     name: TOOL_NAMES.CLICK,
     description:
-      'Perform a trusted mouse click on an element (by ref_N from chrome_read_page/chrome_find) or at viewport CSS coordinates (x, y).',
+      'Click an element (by ref_N, visible text/label, CSS selector, or viewport CSS coordinates x/y). Uses single-hop fast DOM click by default for left clicks on DOM targets, or CDP for coordinates, modifiers, and right/middle clicks.',
     readOnly: false,
     requiresTab: true,
     sensitive: 'conditional',
@@ -588,13 +588,23 @@ export const TOOLS = Object.freeze([
           type: 'string',
           description: 'Element reference ID (e.g. "ref_12") from chrome_read_page or chrome_find.',
         },
+        text: {
+          type: 'string',
+          minLength: 1,
+          description: 'Optional visible button/link text or accessible label to click directly in 1 call without reading the page first.',
+        },
+        selector: {
+          type: 'string',
+          minLength: 1,
+          description: 'Optional CSS selector of the element to click directly in 1 call.',
+        },
         x: {
           type: 'number',
-          description: 'Viewport X coordinate in CSS pixels (used if ref is omitted).',
+          description: 'Viewport X coordinate in CSS pixels (used if ref/text/selector are omitted).',
         },
         y: {
           type: 'number',
-          description: 'Viewport Y coordinate in CSS pixels (used if ref is omitted).',
+          description: 'Viewport Y coordinate in CSS pixels (used if ref/text/selector are omitted).',
         },
         button: {
           type: 'string',
@@ -611,6 +621,20 @@ export const TOOLS = Object.freeze([
           type: 'array',
           items: { type: 'string', enum: MODIFIER_ENUM },
           description: 'Optional modifier keys held during click.',
+        },
+        method: {
+          type: 'string',
+          enum: ['auto', 'dom', 'cdp'],
+          description: 'Execution mode: "auto" (default, single-hop DOM click for standard left clicks on DOM targets, CDP otherwise), "dom", or "cdp".',
+        },
+        readPage: {
+          type: 'boolean',
+          description: 'If true, immediately return an updated interactive page snapshot under response.page after clicking.',
+        },
+        readPageFilter: {
+          type: 'string',
+          enum: ['interactive', 'all'],
+          description: 'Element filter used when readPage is true. Defaults to "interactive".',
         },
       },
       additionalProperties: false,
@@ -1744,7 +1768,16 @@ function validateToolSemantics(toolName, args) {
       }
       return null;
     }
-    case TOOL_NAMES.CLICK:
+    case TOOL_NAMES.CLICK: {
+      const hasRef = typeof args.ref === 'string' && args.ref.length > 0;
+      const hasText = typeof args.text === 'string' && args.text.trim().length > 0;
+      const hasSelector = typeof args.selector === 'string' && args.selector.trim().length > 0;
+      const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';
+      if (!hasRef && !hasText && !hasSelector && !hasCoords) {
+        return 'chrome_click requires ref, text, selector, or both x and y coordinates';
+      }
+      return null;
+    }
     case TOOL_NAMES.HOVER: {
       const hasRef = typeof args.ref === 'string' && args.ref.length > 0;
       const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';

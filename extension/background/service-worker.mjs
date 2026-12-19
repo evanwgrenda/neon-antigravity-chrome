@@ -1247,12 +1247,41 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
 
   // Resolve target element info before confirmation gate when needed.
   let resolvedTarget = null;
-  if (action === TOOL_NAMES.CLICK || action === TOOL_NAMES.HOVER) {
-    if (args.ref) {
-      const res = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: true });
-      if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, `Element ${args.ref} not found.`);
-      resolvedTarget = res.data;
-    } else if (action === TOOL_NAMES.CLICK && safety.settings.confirmSensitive) {
+  const clickButton = args.button ?? 'left';
+  const clickCount = args.clickCount ?? 1;
+  const clickModifiers = args.modifiers ?? [];
+  const clickMethod = args.method ?? 'auto';
+  const hasDomClickTarget = Boolean(args.ref || args.text || args.selector);
+  const useDomFastClick =
+    action === TOOL_NAMES.CLICK &&
+    (clickMethod === 'dom' ||
+      (clickMethod === 'auto' &&
+        hasDomClickTarget &&
+        clickButton === 'left' &&
+        clickCount === 1 &&
+        clickModifiers.length === 0));
+
+  if (action === TOOL_NAMES.CLICK) {
+    if (hasDomClickTarget && (!useDomFastClick || safety.settings.confirmSensitive)) {
+      if (args.ref) {
+        const res = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: true });
+        if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, `Element ${args.ref} not found.`);
+        resolvedTarget = res.data;
+      } else {
+        const res = await sendToContentScript(
+          tab.id,
+          {
+            type: EXT_MSG_TYPES.CS_RESOLVE_REF,
+            text: args.text,
+            selector: args.selector,
+            scrollIntoView: true,
+          },
+          { frameId: 0 }
+        );
+        if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, 'Target element not found.');
+        resolvedTarget = res.data;
+      }
+    } else if (!hasDomClickTarget && safety.settings.confirmSensitive) {
       const probe = await trySendToContentScript(
         tab.id,
         { type: EXT_MSG_TYPES.CS_RESOLVE_REF, x: args.x, y: args.y, scrollIntoView: false },
@@ -1261,6 +1290,12 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       if (probe?.ok && probe.data) {
         resolvedTarget = probe.data;
       }
+    }
+  } else if (action === TOOL_NAMES.HOVER) {
+    if (args.ref) {
+      const res = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: true });
+      if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, `Element ${args.ref} not found.`);
+      resolvedTarget = res.data;
     }
   } else if (action === TOOL_NAMES.FORM_INPUT && safety.settings.confirmSensitive) {
     const probe = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: false }).catch(() => null);
@@ -1357,50 +1392,20 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       }
 
       case TOOL_NAMES.CLICK: {
-        const x = resolvedTarget?.cx ?? args.x;
-        const y = resolvedTarget?.cy ?? args.y;
-        const button = args.button ?? 'left';
-        const clickCount = args.clickCount ?? 1;
-        const modifiers = args.modifiers ?? [];
+        const button = clickButton;
+        const modifiers = clickModifiers;
 
-        if (safety.settings.showOverlay) {
-          void trySendToContentScript(
-            tab.id,
-            { type: EXT_MSG_TYPES.CS_SHOW_CLICK_RIPPLE, x, y },
-            { frameId: 0 }
-          );
-        }
-
-        try {
-          await cdpClick(tab.id, { x, y, button, clickCount, modifiers });
-          data = {
-            tabId: tab.id,
-            x,
-            y,
-            ...(args.ref ? { ref: args.ref } : {}),
-            button,
-            clickCount,
-            method: 'cdp',
-            ...(resolvedTarget
-              ? {
-                  target: {
-                    tag: resolvedTarget.tag,
-                    role: resolvedTarget.role,
-                    name: resolvedTarget.name,
-                  },
-                }
-              : {}),
-          };
-        } catch (err) {
-          if (err?.code !== ERROR_CODES.DEBUGGER_ATTACH_FAILED) throw err;
+        if (useDomFastClick) {
           const parsedRef = args.ref ? parseFrameRef(args.ref) : { frameId: 0, localRef: undefined };
           const domRes = await sendToContentScript(
             tab.id,
             {
               type: EXT_MSG_TYPES.CS_DOM_CLICK,
               ref: parsedRef.localRef,
-              x,
-              y,
+              text: args.text,
+              selector: args.selector,
+              x: args.x,
+              y: args.y,
               button,
               clickCount,
             },
@@ -1409,15 +1414,90 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
           if (!domRes.ok) throw domRes.error;
           data = {
             tabId: tab.id,
-            x,
-            y,
-            ...(args.ref ? { ref: args.ref } : {}),
-            button,
-            clickCount,
             ...domRes.data,
             ...(args.ref ? { ref: args.ref } : {}),
-            method: 'dom_fallback',
+            method: 'dom',
           };
+          if (safety.settings.showOverlay && parsedRef.frameId === 0 && typeof data.x === 'number') {
+            void trySendToContentScript(
+              tab.id,
+              { type: EXT_MSG_TYPES.CS_SHOW_CLICK_RIPPLE, x: data.x, y: data.y },
+              { frameId: 0 }
+            );
+          }
+        } else {
+          const x = resolvedTarget?.cx ?? args.x;
+          const y = resolvedTarget?.cy ?? args.y;
+
+          if (safety.settings.showOverlay) {
+            void trySendToContentScript(
+              tab.id,
+              { type: EXT_MSG_TYPES.CS_SHOW_CLICK_RIPPLE, x, y },
+              { frameId: 0 }
+            );
+          }
+
+          try {
+            await cdpClick(tab.id, { x, y, button, clickCount, modifiers });
+            data = {
+              tabId: tab.id,
+              x,
+              y,
+              ...(args.ref ? { ref: args.ref } : {}),
+              button,
+              clickCount,
+              method: 'cdp',
+              ...(resolvedTarget
+                ? {
+                    target: {
+                      tag: resolvedTarget.tag,
+                      role: resolvedTarget.role,
+                      name: resolvedTarget.name,
+                    },
+                  }
+                : {}),
+            };
+          } catch (err) {
+            if (err?.code !== ERROR_CODES.DEBUGGER_ATTACH_FAILED) throw err;
+            const parsedRef = args.ref ? parseFrameRef(args.ref) : { frameId: 0, localRef: undefined };
+            const domRes = await sendToContentScript(
+              tab.id,
+              {
+                type: EXT_MSG_TYPES.CS_DOM_CLICK,
+                ref: parsedRef.localRef,
+                text: args.text,
+                selector: args.selector,
+                x,
+                y,
+                button,
+                clickCount,
+              },
+              parsedRef.frameId > 0 ? { frameId: parsedRef.frameId } : {}
+            );
+            if (!domRes.ok) throw domRes.error;
+            data = {
+              tabId: tab.id,
+              x,
+              y,
+              ...(args.ref ? { ref: args.ref } : {}),
+              button,
+              clickCount,
+              ...domRes.data,
+              ...(args.ref ? { ref: args.ref } : {}),
+              method: 'dom_fallback',
+            };
+          }
+        }
+
+        if (args.readPage === true) {
+          const snap = await captureReadPageSnapshot(
+            tab.id,
+            args.readPageFilter,
+            DEFAULT_ACTION_TIMEOUT_MS,
+            signal,
+            false
+          );
+          data.page = snap.page;
         }
         break;
       }
