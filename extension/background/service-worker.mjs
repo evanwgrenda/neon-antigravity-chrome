@@ -61,6 +61,7 @@ import {
   detachTab,
   getPendingDialog,
   initCdpListeners,
+  isDebuggerAttached,
   readConsole,
   readNetwork,
   setCdpEventHooks,
@@ -1648,9 +1649,60 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       }
 
       case TOOL_NAMES.TYPE: {
+        const typeMethod = args.method || 'auto';
+        const delayMs = args.delayMs ?? 0;
+        const parsedRef = args.ref ? parseFrameRef(args.ref) : { frameId: 0, localRef: undefined };
+        const canTryDomFast =
+          typeMethod === 'dom' ||
+          (typeMethod === 'auto' && delayMs <= 0 && !isDebuggerAttached(tab.id) && !safety.settings.confirmSensitive);
+
+        if (canTryDomFast) {
+          const domRes = await sendToContentScript(
+            tab.id,
+            {
+              type: EXT_MSG_TYPES.CS_FORM_INPUT,
+              ref: parsedRef.localRef,
+              selector: args.selector,
+              allowActiveFallback: !args.ref && !args.selector,
+              value: args.text,
+              append: !args.clear,
+              submit: Boolean(args.submit),
+            },
+            parsedRef.frameId > 0 ? { frameId: parsedRef.frameId } : {}
+          );
+
+          if (domRes.ok) {
+            const effectiveRef = args.ref || domRes.data?.ref || undefined;
+            data = {
+              tabId: tab.id,
+              ...(effectiveRef ? { ref: effectiveRef } : {}),
+              length: args.text.length,
+              cleared: Boolean(args.clear),
+              submitted: Boolean(args.submit),
+              method: 'dom',
+            };
+            if (args.readPage === true) {
+              const snap = await captureReadPageSnapshot(tab.id, args.readPageFilter, DEFAULT_ACTION_TIMEOUT_MS, signal, false);
+              data.page = snap.page;
+            }
+            break;
+          }
+          if (typeMethod === 'dom' || (domRes.error?.code !== 'NO_ACTIVE_INPUT' && domRes.error?.code !== 'INVALID_PARAMS')) {
+            throw domRes.error;
+          }
+        }
+
         let refTarget = null;
         if (args.ref) {
           const res = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: true });
+          if (!res.ok) throw res.error;
+          refTarget = res.data;
+        } else if (args.selector) {
+          const res = await sendToContentScript(tab.id, {
+            type: EXT_MSG_TYPES.CS_RESOLVE_REF,
+            selector: args.selector,
+            scrollIntoView: true,
+          });
           if (!res.ok) throw res.error;
           refTarget = res.data;
         }
@@ -1662,7 +1714,7 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
           if (args.clear) {
             await cdpClearFocused(tab.id);
           }
-          await cdpType(tab.id, { text: args.text, delayMs: args.delayMs ?? 0 });
+          await cdpType(tab.id, { text: args.text, delayMs });
           if (args.submit) {
             await cdpKey(tab.id, { key: 'Enter' });
           }
@@ -1674,14 +1726,18 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
             submitted: Boolean(args.submit),
             method: 'cdp',
           };
+          if (args.readPage === true) {
+            const snap = await captureReadPageSnapshot(tab.id, args.readPageFilter, DEFAULT_ACTION_TIMEOUT_MS, signal, false);
+            data.page = snap.page;
+          }
         } catch (err) {
-          if (err?.code !== ERROR_CODES.DEBUGGER_ATTACH_FAILED || !args.ref) throw err;
-          const parsedRef = parseFrameRef(args.ref);
+          if (err?.code !== ERROR_CODES.DEBUGGER_ATTACH_FAILED || (!args.ref && !args.selector)) throw err;
           const domRes = await sendToContentScript(
             tab.id,
             {
               type: EXT_MSG_TYPES.CS_FORM_INPUT,
               ref: parsedRef.localRef,
+              selector: args.selector,
               value: args.text,
               append: !args.clear,
               submit: Boolean(args.submit),
@@ -1691,7 +1747,7 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
           if (!domRes.ok) throw domRes.error;
           data = {
             tabId: tab.id,
-            ref: args.ref,
+            ...(args.ref ? { ref: args.ref } : {}),
             length: args.text.length,
             cleared: Boolean(args.clear),
             submitted: Boolean(args.submit),

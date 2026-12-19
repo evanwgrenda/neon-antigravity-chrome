@@ -692,6 +692,16 @@ export const TOOLS = Object.freeze([
           type: 'string',
           description: 'Optional element ref_N to focus/click before typing.',
         },
+        selector: {
+          type: 'string',
+          description: 'Optional CSS selector of an input/textarea/editable element to focus and type into.',
+        },
+        method: {
+          type: 'string',
+          enum: ['auto', 'dom', 'cdp'],
+          description:
+            'Typing strategy. Defaults to "auto" (single-hop DOM input when zero-delay and no debugger is attached, falling back to CDP if needed).',
+        },
         clear: {
           type: 'boolean',
           description: 'If true, clear existing text in the focused input before typing. Defaults to false.',
@@ -705,6 +715,15 @@ export const TOOLS = Object.freeze([
           minimum: 0,
           maximum: 500,
           description: 'Optional delay in milliseconds between keystrokes. Defaults to 0.',
+        },
+        readPage: {
+          type: 'boolean',
+          description: 'If true, include the updated interactive read_page snapshot in the response.',
+        },
+        readPageFilter: {
+          type: 'string',
+          enum: ['interactive', 'all'],
+          description: 'Filter used when readPage is true. Defaults to "interactive".',
         },
       },
       required: ['text'],

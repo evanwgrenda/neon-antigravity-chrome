@@ -157,6 +157,15 @@ function getOrCreateSession(tabId) {
 }
 
 /**
+ * Return true when `chrome.debugger` is currently attached to `tabId`.
+ * @param {number} tabId
+ * @returns {boolean}
+ */
+export function isDebuggerAttached(tabId) {
+  return Boolean(tabSessions.get(tabId)?.attached);
+}
+
+/**
  * Register optional event callbacks (e.g. `onDialogChange`) from the service worker.
  * @param {{ onDialogChange?: (tabId: number, dialog: PendingDialog | null) => void }} hooks
  */

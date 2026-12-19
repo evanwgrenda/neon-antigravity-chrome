@@ -1619,25 +1619,51 @@
     }
   }
 
-  function handleFormInput({ ref, value, append = false, submit = false }) {
-    const el = resolveElementByRef(ref);
+  function handleFormInput({ ref, selector, allowActiveFallback = false, value, append = false, submit = false }) {
+    let el = null;
+    let resolvedRef = ref;
+    if (ref || selector) {
+      const resolved = resolveTargetElement({ ref, selector });
+      if (resolved.error) {
+        return { ok: false, error: resolved.error };
+      }
+      el = resolved.el;
+      resolvedRef = resolved.resolvedRef || ref;
+    } else if (allowActiveFallback) {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement && !isOverlayNode(active)) {
+        el = active;
+        resolvedRef = getOrAssignRef(active);
+      } else {
+        return {
+          ok: false,
+          error: {
+            code: 'NO_ACTIVE_INPUT',
+            message: 'No editable active element is focused.',
+          },
+        };
+      }
+    }
     if (!el) {
       return {
         ok: false,
         error: {
           code: 'ELEMENT_NOT_FOUND',
-          message: `Element ${ref} no longer exists on the page.`,
+          message: `Element ${ref || selector || ''} no longer exists on the page.`,
         },
       };
     }
 
     try {
-      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      }
     } catch {
       // Ignore
     }
-    if (typeof (/** @type {HTMLElement} */ (el).focus) === 'function') {
-      /** @type {HTMLElement} */ (el).focus();
+    if (typeof (/** @type {HTMLElement} */ (el).focus) === 'function' && document.activeElement !== el) {
+      /** @type {HTMLElement} */ (el).focus({ preventScroll: true });
     }
 
     const tag = el.tagName.toLowerCase();
@@ -1708,10 +1734,19 @@
       );
       textarea.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
+      if (submit) {
+        if (textarea.form && typeof textarea.form.requestSubmit === 'function') {
+          textarea.form.requestSubmit();
+        } else {
+          textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+          textarea.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        }
+      }
+
       return {
         ok: true,
         data: {
-          ref,
+          ...(resolvedRef ? { ref: resolvedRef } : {}),
           tag,
           value: textarea.value,
         },
@@ -1744,7 +1779,7 @@
           ok: false,
           error: {
             code: 'INVALID_PARAMS',
-            message: `Option "${targetStr}" not found in <select> element ${ref}.`,
+            message: `Option "${targetStr}" not found in <select> element ${resolvedRef || ''}.`,
           },
         };
       }
@@ -1756,7 +1791,7 @@
       return {
         ok: true,
         data: {
-          ref,
+          ...(resolvedRef ? { ref: resolvedRef } : {}),
           tag,
           value: select.value,
         },
@@ -1777,10 +1812,15 @@
       );
       htmlEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
+      if (submit) {
+        htmlEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        htmlEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      }
+
       return {
         ok: true,
         data: {
-          ref,
+          ...(resolvedRef ? { ref: resolvedRef } : {}),
           tag,
           type: 'contenteditable',
           value: htmlEl.textContent || '',
@@ -1791,8 +1831,8 @@
     return {
       ok: false,
       error: {
-        code: 'INVALID_PARAMS',
-        message: `Element ${ref} (<${tag}>) is not a supported editable form control.`,
+        code: allowActiveFallback ? 'NO_ACTIVE_INPUT' : 'INVALID_PARAMS',
+        message: `Element ${resolvedRef || ''} (<${tag}>) is not a supported editable form control.`,
       },
     };
   }
