@@ -631,4 +631,15 @@ test('Tailscale/Remote bridge host helpers, chrome_request_handoff, and collapse
     collapsed: true,
   });
   assert.equal(okCollapsed.ok, true);
+
+  // Single-hop DOM fast-path contracts (click/type/hover/form_input)
+  assert.equal(validateToolArgs('chrome_click', { text: 'Submit', readPage: true }).ok, true);
+  assert.equal(validateToolArgs('chrome_click', { selector: '#save-btn', method: 'dom' }).ok, true);
+  assert.equal(validateToolArgs('chrome_click', { ref: 'ref_1', method: 'cdp' }).ok, true);
+  assert.equal(validateToolArgs('chrome_click', { ref: 'ref_1', method: 'invalid' }).ok, false);
+  assert.equal(validateToolArgs('chrome_type', { text: 'hi', selector: 'input[name=q]', method: 'dom', readPage: true }).ok, true);
+  assert.equal(validateToolArgs('chrome_hover', { text: 'Account', method: 'dom', readPage: true }).ok, true);
+  assert.equal(validateToolArgs('chrome_hover', { selector: '.menu-trigger' }).ok, true);
+  assert.equal(validateToolArgs('chrome_form_input', { selector: '#email', value: 'a@b.com', readPage: true }).ok, true);
+  assert.equal(validateToolArgs('chrome_form_input', { value: 'a@b.com' }).ok, false, 'form_input requires ref or selector');
 });

@@ -643,7 +643,7 @@ export const TOOLS = Object.freeze([
   {
     name: TOOL_NAMES.HOVER,
     description:
-      'Move the mouse cursor over an element (by ref_N) or viewport CSS coordinates (x, y) to trigger hover menus and tooltips.',
+      'Move the mouse cursor over an element (by ref_N, text, selector, or coordinates) to trigger hover menus and tooltips.',
     readOnly: false,
     requiresTab: true,
     sensitive: false,
@@ -658,13 +658,36 @@ export const TOOLS = Object.freeze([
           type: 'string',
           description: 'Element reference ID (e.g. "ref_12").',
         },
+        text: {
+          type: 'string',
+          description: 'Direct visible text/label of the element to hover (no prior read_page required).',
+        },
+        selector: {
+          type: 'string',
+          description: 'Direct CSS selector of the element to hover (no prior read_page required).',
+        },
+        method: {
+          type: 'string',
+          enum: ['auto', 'dom', 'cdp'],
+          description:
+            'Hover dispatch strategy. Defaults to "auto" (single-hop DOM hover when no debugger is attached; falls back cleanly).',
+        },
         x: {
           type: 'number',
-          description: 'Viewport X coordinate in CSS pixels (used if ref is omitted).',
+          description: 'Viewport X coordinate in CSS pixels (used if ref/text/selector are omitted).',
         },
         y: {
           type: 'number',
-          description: 'Viewport Y coordinate in CSS pixels (used if ref is omitted).',
+          description: 'Viewport Y coordinate in CSS pixels (used if ref/text/selector are omitted).',
+        },
+        readPage: {
+          type: 'boolean',
+          description: 'If true, include an updated read_page snapshot after hovering (ideal for dropdown menus).',
+        },
+        readPageFilter: {
+          type: 'string',
+          enum: ['interactive', 'all'],
+          description: 'Filter used when readPage is true. Defaults to "interactive".',
         },
       },
       additionalProperties: false,
@@ -826,7 +849,7 @@ export const TOOLS = Object.freeze([
   {
     name: TOOL_NAMES.FORM_INPUT,
     description:
-      'Set the value of a form control (input, textarea, select, checkbox, radio, or contenteditable) by ref_N, firing framework-compatible input and change events.',
+      'Set the value of a form control (input, textarea, select, checkbox, radio, or contenteditable) by ref_N or CSS selector, firing framework-compatible input and change events.',
     readOnly: false,
     requiresTab: true,
     sensitive: 'conditional',
@@ -842,6 +865,11 @@ export const TOOLS = Object.freeze([
           minLength: 1,
           description: 'Element reference ID (e.g. "ref_7").',
         },
+        selector: {
+          type: 'string',
+          minLength: 1,
+          description: 'Direct CSS selector of the form control (no prior read_page required).',
+        },
         value: {
           oneOf: [
             { type: 'string' },
@@ -850,8 +878,17 @@ export const TOOLS = Object.freeze([
           ],
           description: 'Value to set (boolean for checkbox/radio, string/number for text/select/range).',
         },
+        readPage: {
+          type: 'boolean',
+          description: 'If true, include an updated read_page snapshot after setting the value.',
+        },
+        readPageFilter: {
+          type: 'string',
+          enum: ['interactive', 'all'],
+          description: 'Filter used when readPage is true. Defaults to "interactive".',
+        },
       },
-      required: ['ref', 'value'],
+      required: ['value'],
       additionalProperties: false,
     },
   },
@@ -1799,9 +1836,19 @@ function validateToolSemantics(toolName, args) {
     }
     case TOOL_NAMES.HOVER: {
       const hasRef = typeof args.ref === 'string' && args.ref.length > 0;
+      const hasText = typeof args.text === 'string' && args.text.trim().length > 0;
+      const hasSelector = typeof args.selector === 'string' && args.selector.trim().length > 0;
       const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';
-      if (!hasRef && !hasCoords) {
-        return `${toolName} requires either ref or both x and y coordinates`;
+      if (!hasRef && !hasText && !hasSelector && !hasCoords) {
+        return `${toolName} requires ref, text, selector, or both x and y coordinates`;
+      }
+      return null;
+    }
+    case TOOL_NAMES.FORM_INPUT: {
+      const hasRef = typeof args.ref === 'string' && args.ref.length > 0;
+      const hasSelector = typeof args.selector === 'string' && args.selector.trim().length > 0;
+      if (!hasRef && !hasSelector) {
+        return 'chrome_form_input requires ref or selector';
       }
       return null;
     }

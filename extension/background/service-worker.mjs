@@ -1294,15 +1294,45 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       }
     }
   } else if (action === TOOL_NAMES.HOVER) {
-    if (args.ref) {
+    const hoverMethod = args.method || 'auto';
+    const willUseDomFastHover =
+      hoverMethod === 'dom' ||
+      (hoverMethod === 'auto' &&
+        Boolean(args.ref || args.text || args.selector) &&
+        !isDebuggerAttached(tab.id));
+    if (!willUseDomFastHover && args.ref) {
       const res = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: true });
       if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, `Element ${args.ref} not found.`);
       resolvedTarget = res.data;
+    } else if (!willUseDomFastHover && (args.text || args.selector)) {
+      const res = await sendToContentScript(
+        tab.id,
+        {
+          type: EXT_MSG_TYPES.CS_RESOLVE_REF,
+          text: args.text,
+          selector: args.selector,
+          scrollIntoView: true,
+        },
+        { frameId: 0 }
+      );
+      if (!res.ok) throw res.error || makeError(ERROR_CODES.ELEMENT_NOT_FOUND, 'Hover target element not found.');
+      resolvedTarget = res.data;
     }
   } else if (action === TOOL_NAMES.FORM_INPUT && safety.settings.confirmSensitive) {
-    const probe = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: false }).catch(() => null);
-    if (probe?.ok && probe.data) {
-      resolvedTarget = probe.data;
+    if (args.ref) {
+      const probe = await resolveRefInTab(tab.id, args.ref, { scrollIntoView: false }).catch(() => null);
+      if (probe?.ok && probe.data) {
+        resolvedTarget = probe.data;
+      }
+    } else if (args.selector) {
+      const probe = await trySendToContentScript(
+        tab.id,
+        { type: EXT_MSG_TYPES.CS_RESOLVE_REF, selector: args.selector, scrollIntoView: false },
+        { autoInject: true, frameId: 0 }
+      );
+      if (probe?.ok && probe.data) {
+        resolvedTarget = probe.data;
+      }
     }
   } else if (action === TOOL_NAMES.KEY && args.key === 'Enter' && safety.settings.confirmSensitive) {
     const probe = await trySendToContentScript(
@@ -1505,6 +1535,41 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       }
 
       case TOOL_NAMES.HOVER: {
+        const hoverMethod = args.method || 'auto';
+        const hasDomTarget = Boolean(args.ref || args.text || args.selector);
+        const useDomFastHover =
+          hoverMethod === 'dom' ||
+          (hoverMethod === 'auto' && hasDomTarget && !isDebuggerAttached(tab.id));
+
+        if (useDomFastHover) {
+          const parsedRef = args.ref ? parseFrameRef(args.ref) : { frameId: 0, localRef: undefined };
+          const domRes = await sendToContentScript(
+            tab.id,
+            {
+              type: EXT_MSG_TYPES.CS_DOM_HOVER,
+              ref: parsedRef.localRef,
+              text: args.text,
+              selector: args.selector,
+              x: args.x,
+              y: args.y,
+            },
+            parsedRef.frameId > 0 ? { frameId: parsedRef.frameId } : {}
+          );
+          if (!domRes.ok) throw domRes.error;
+          const resolvedRef = args.ref || domRes.data?.ref;
+          data = {
+            tabId: tab.id,
+            ...domRes.data,
+            ...(resolvedRef ? { ref: resolvedRef } : {}),
+            method: 'dom',
+          };
+          if (args.readPage === true) {
+            const snap = await captureReadPageSnapshot(tab.id, args.readPageFilter, DEFAULT_ACTION_TIMEOUT_MS, signal, false);
+            data.page = snap.page;
+          }
+          break;
+        }
+
         const x = resolvedTarget?.cx ?? args.x;
         const y = resolvedTarget?.cy ?? args.y;
         try {
@@ -1524,6 +1589,8 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
             {
               type: EXT_MSG_TYPES.CS_DOM_HOVER,
               ref: parsedRef.localRef,
+              text: args.text,
+              selector: args.selector,
               x,
               y,
             },
@@ -1537,6 +1604,10 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
             ...(args.ref ? { ref: args.ref } : {}),
             method: 'dom_fallback',
           };
+        }
+        if (args.readPage === true) {
+          const snap = await captureReadPageSnapshot(tab.id, args.readPageFilter, DEFAULT_ACTION_TIMEOUT_MS, signal, false);
+          data.page = snap.page;
         }
         break;
       }
@@ -1833,22 +1904,28 @@ async function dispatchAction(requestId, action, params, signal, options = {}) {
       }
 
       case TOOL_NAMES.FORM_INPUT: {
-        const parsedRef = parseFrameRef(args.ref);
+        const parsedRef = args.ref ? parseFrameRef(args.ref) : { frameId: 0, localRef: undefined };
         const res = await sendToContentScript(
           tab.id,
           {
             type: EXT_MSG_TYPES.CS_FORM_INPUT,
             ref: parsedRef.localRef,
+            selector: args.selector,
             value: args.value,
           },
           parsedRef.frameId > 0 ? { frameId: parsedRef.frameId } : {}
         );
         if (!res.ok) throw res.error;
+        const resolvedRef = args.ref || res.data?.ref;
         data = {
           tabId: tab.id,
           ...res.data,
-          ref: args.ref,
+          ...(resolvedRef ? { ref: resolvedRef } : {}),
         };
+        if (args.readPage === true) {
+          const snap = await captureReadPageSnapshot(tab.id, args.readPageFilter, DEFAULT_ACTION_TIMEOUT_MS, signal, false);
+          data.page = snap.page;
+        }
         break;
       }
 

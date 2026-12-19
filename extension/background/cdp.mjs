@@ -145,6 +145,7 @@ function getOrCreateSession(tabId) {
       attached: false,
       attachingPromise: null,
       domainsReadyPromise: null,
+      domainPromises: new Map(),
       idleTimer: null,
       consoleBuffer: [],
       networkBuffer: [],
@@ -403,6 +404,7 @@ function handleDebuggerDetach(source) {
   if (!session) return;
   session.attached = false;
   session.domainsReadyPromise = null;
+  session.domainPromises?.clear();
   if (session.pendingDialog !== null) {
     session.pendingDialog = null;
     cdpEventHooks.onDialogChange?.(tabId, null);
@@ -423,6 +425,7 @@ function handleTabRemoved(tabId) {
   const hadDialog = session.pendingDialog !== null;
   session.attached = false;
   session.domainsReadyPromise = null;
+  session.domainPromises?.clear();
   session.pendingDialog = null;
   tabSessions.delete(tabId);
   if (hadDialog) {
@@ -458,23 +461,43 @@ function resetIdleTimer(tabId) {
     session.idleTimer = null;
     void detachTab(tabId);
   }, DEBUGGER_IDLE_DETACH_MS);
+  session.idleTimer.unref?.();
+}
+
+function ensureDomains(tabId, session, domains = ['Page']) {
+  const promises = [];
+  for (const domain of domains) {
+    let p = session.domainPromises.get(domain);
+    if (!p) {
+      p = chrome.debugger.sendCommand({ tabId }, `${domain}.enable`).catch(() => {});
+      session.domainPromises.set(domain, p);
+    }
+    promises.push(p);
+  }
+  if (promises.length === 0) return null;
+  const batch = promises.length === 1 ? promises[0] : Promise.all(promises).then(() => undefined);
+  session.domainsReadyPromise = batch;
+  return batch;
 }
 
 /**
- * Lazily attach `chrome.debugger` (CDP 1.3) to `tabId` and enable Runtime, Network & Page
- * domains in a non-blocking parallel `Promise.all`.
+ * Lazily attach `chrome.debugger` (CDP 1.3) to `tabId` and enable only the requested
+ * CDP domains on demand (defaulting to `'Page'` for dialog tracking without unnecessary
+ * `Network.enable` / `Runtime.enable` overhead on input-only commands).
  *
  * @param {number} tabId
- * @param {{ awaitDomains?: boolean }} [options]
+ * @param {{ awaitDomains?: boolean, domains?: Array<'Page' | 'Runtime' | 'Network'> }} [options]
  */
 export async function ensureAttached(tabId, options = {}) {
   initCdpListeners();
   const session = getOrCreateSession(tabId);
+  const domains = Array.isArray(options.domains) ? options.domains : ['Page'];
 
   if (session.attached) {
     resetIdleTimer(tabId);
-    if (options.awaitDomains && session.domainsReadyPromise) {
-      await session.domainsReadyPromise;
+    const domainPromise = ensureDomains(tabId, session, domains);
+    if (options.awaitDomains && domainPromise) {
+      await domainPromise;
     }
     return session;
   }
@@ -482,8 +505,9 @@ export async function ensureAttached(tabId, options = {}) {
   if (session.attachingPromise) {
     await session.attachingPromise;
     resetIdleTimer(tabId);
-    if (options.awaitDomains && session.domainsReadyPromise) {
-      await session.domainsReadyPromise;
+    const domainPromise = ensureDomains(tabId, session, domains);
+    if (options.awaitDomains && domainPromise) {
+      await domainPromise;
     }
     return session;
   }
@@ -501,13 +525,7 @@ export async function ensureAttached(tabId, options = {}) {
       );
     }
 
-    // Enable Runtime, Network, and Page in parallel without blocking input commands on attach.
-    session.domainsReadyPromise = Promise.all([
-      chrome.debugger.sendCommand({ tabId }, 'Runtime.enable').catch(() => {}),
-      chrome.debugger.sendCommand({ tabId }, 'Network.enable').catch(() => {}),
-      chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {}),
-    ]).then(() => undefined);
-
+    ensureDomains(tabId, session, domains);
     resetIdleTimer(tabId);
   })();
 
@@ -532,6 +550,7 @@ async function rawCdpSend(tabId, method, params = {}) {
       if (session) {
         session.attached = false;
         session.domainsReadyPromise = null;
+        session.domainPromises?.clear();
       }
       throw codedError(ERROR_CODES.DEBUGGER_ATTACH_FAILED, `Debugger detached on tab ${tabId}: ${msg}`, { tabId });
     }
@@ -566,6 +585,7 @@ export async function detachTab(tabId) {
   if (session) {
     session.attached = false;
     session.domainsReadyPromise = null;
+    session.domainPromises?.clear();
     session.pendingDialog = null;
   }
   if (hadDialog) {
@@ -1272,7 +1292,7 @@ function formatEvaluateResult(remoteObj) {
  * Evaluate JavaScript in the page MAIN world via CDP `Runtime.evaluate`.
  */
 export async function cdpEvaluate(tabId, { code, awaitPromise = true, timeoutMs = 10_000 }) {
-  await ensureAttached(tabId);
+  await ensureAttached(tabId, { domains: ['Runtime'], awaitDomains: true });
   resetIdleTimer(tabId);
 
   const runEval = async (expression, returnByValue = true) => {
@@ -1365,7 +1385,7 @@ export async function readConsole(
 ) {
   let session = tabSessions.get(tabId);
   try {
-    session = await ensureAttached(tabId, { awaitDomains: true });
+    session = await ensureAttached(tabId, { domains: ['Runtime'], awaitDomains: true });
   } catch (err) {
     if (!session || session.consoleBuffer.length === 0) {
       throw err;
@@ -1427,7 +1447,7 @@ export async function readNetwork(
 ) {
   let session = tabSessions.get(tabId);
   try {
-    session = await ensureAttached(tabId, { awaitDomains: true });
+    session = await ensureAttached(tabId, { domains: ['Network'], awaitDomains: true });
   } catch (err) {
     if (!session || session.networkBuffer.length === 0) {
       throw err;

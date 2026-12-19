@@ -1462,28 +1462,12 @@
     };
   }
 
-  function handleDomHover({ ref, x, y }) {
-    let el = ref ? resolveElementByRef(ref) : null;
-    if (ref && !el) {
-      return {
-        ok: false,
-        error: {
-          code: 'ELEMENT_NOT_FOUND',
-          message: `Element ${ref} no longer exists on the page.`,
-        },
-      };
+  function handleDomHover({ ref, text, selector, x, y, scrollIntoView = true }) {
+    const resolved = resolveTargetElement({ ref, text, selector, x, y });
+    if (resolved.error) {
+      return { ok: false, error: resolved.error };
     }
-
-    let cx = x;
-    let cy = y;
-    if (el) {
-      const rect = getRectSummary(el);
-      cx = rect.cx;
-      cy = rect.cy;
-    } else if (typeof cx === 'number' && typeof cy === 'number') {
-      el = document.elementFromPoint(cx, cy);
-    }
-
+    const el = resolved.el;
     if (!el || isOverlayNode(el)) {
       return {
         ok: false,
@@ -1493,6 +1477,21 @@
         },
       };
     }
+
+    let rect = getRectSummary(el);
+    if (scrollIntoView && (ref || text || selector)) {
+      const outOfView =
+        rect.top < 0 ||
+        rect.left < 0 ||
+        rect.bottom > window.innerHeight ||
+        rect.right > window.innerWidth;
+      if (outOfView && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        rect = getRectSummary(el);
+      }
+    }
+    const cx = typeof x === 'number' && !ref && !text && !selector ? x : rect.cx;
+    const cy = typeof y === 'number' && !ref && !text && !selector ? y : rect.cy;
 
     const common = {
       bubbles: true,
@@ -1509,13 +1508,14 @@
     el.dispatchEvent(new MouseEvent('mouseenter', { ...common, bubbles: false }));
     el.dispatchEvent(new MouseEvent('mousemove', common));
 
+    const resultRef = resolved.resolvedRef || ref;
     return {
       ok: true,
       data: {
         x: cx ?? 0,
         y: cy ?? 0,
-        ...(ref ? { ref } : {}),
-        method: 'dom_fallback',
+        ...(resultRef ? { ref: resultRef } : {}),
+        method: 'dom',
       },
     };
   }

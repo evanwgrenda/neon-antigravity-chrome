@@ -425,3 +425,74 @@ test('ReplayRecorder: ring-buffer capping, JSON/HTML export, and strict XSS esca
   rec.clear();
   assert.equal(rec.status().frameCount, 0);
 });
+
+test('single-hop DOM fast-path (click/type/hover/form_input) & lazy CDP domain enabling', async () => {
+  mock.reset();
+  await detachAll();
+
+  try {
+    // Lazy CDP domain enabling: plain attach enables Page only, avoiding Network/Runtime overhead until needed
+    await ensureAttached(31, { awaitDomains: true });
+    assert.ok(mock.calls.debuggerSend.some((c) => c.target?.tabId === 31 && c.method === 'Page.enable'));
+    assert.equal(mock.calls.debuggerSend.some((c) => c.target?.tabId === 31 && c.method === 'Network.enable'), false);
+    assert.equal(mock.calls.debuggerSend.some((c) => c.target?.tabId === 31 && c.method === 'Runtime.enable'), false);
+
+    await readNetwork(31);
+    assert.ok(mock.calls.debuggerSend.some((c) => c.target?.tabId === 31 && c.method === 'Network.enable'));
+    await detachAll();
+
+    mock.reset();
+    globalThis.__ANTIGRAVITY_SW_SKIP_BOOT__ = true;
+    if (!globalThis.chrome.alarms) {
+      globalThis.chrome.alarms = { onAlarm: { addListener: () => {} }, create: () => {} };
+    }
+    const { dispatchAction, safety } = await import('../extension/background/service-worker.mjs');
+    await safety.init();
+
+    mock.handlers.sendMessage = (_tabId, msg) => {
+      if (msg.type === EXT_MSG_TYPES.CS_DOM_CLICK) {
+        return { ok: true, data: { x: 100, y: 50, ref: msg.ref || 'ref_9', method: 'dom', target: { tag: 'button', role: 'button', name: msg.text || 'Save' } } };
+      }
+      if (msg.type === EXT_MSG_TYPES.CS_DOM_HOVER) {
+        return { ok: true, data: { x: 80, y: 40, ref: 'ref_10', method: 'dom' } };
+      }
+      if (msg.type === EXT_MSG_TYPES.CS_FORM_INPUT) {
+        if (msg.allowActiveFallback) {
+          return { ok: true, data: { ref: 'ref_11', tag: 'input', type: 'text', value: msg.value } };
+        }
+        return { ok: true, data: { ref: msg.ref || 'ref_12', tag: 'input', value: msg.value } };
+      }
+      if (msg.type === EXT_MSG_TYPES.CS_READ_PAGE) {
+        return { ok: true, data: { viewport: { width: 1280, height: 800 }, totalElements: 1, truncated: false, tree: '[ref_9] button "Save"', elements: [{ ref: 'ref_9', role: 'button', name: 'Save', rect: { x: 80, y: 40, width: 40, height: 20, cx: 100, cy: 50 } }] } };
+      }
+      return { ok: true, data: {} };
+    };
+
+    // Single-hop click by text + post-click readPage without any debugger.attach
+    const clickOut = await dispatchAction('d1', TOOL_NAMES.CLICK, { text: 'Save', readPage: true });
+    assert.equal(clickOut.data.method, 'dom');
+    assert.equal(clickOut.data.ref, 'ref_9');
+    assert.ok(clickOut.data.page?.tree?.includes('Save'));
+    assert.equal(mock.calls.debuggerAttach.length, 0, 'fast DOM click must not cold-attach chrome.debugger');
+
+    // Single-hop type & hover without debugger.attach
+    const typeOut = await dispatchAction('d2', TOOL_NAMES.TYPE, { text: 'fast' });
+    assert.equal(typeOut.data.method, 'dom');
+    const hoverOut = await dispatchAction('d3', TOOL_NAMES.HOVER, { text: 'Menu' });
+    assert.equal(hoverOut.data.method, 'dom');
+    assert.equal(mock.calls.debuggerAttach.length, 0, 'fast DOM type/hover must not cold-attach chrome.debugger');
+
+    // Fallback to CDP when no editable DOM input is active
+    mock.handlers.sendMessage = (_tabId, msg) => {
+      if (msg.type === EXT_MSG_TYPES.CS_FORM_INPUT && msg.allowActiveFallback) {
+        return { ok: false, error: { code: 'NO_ACTIVE_INPUT', message: 'No active input' } };
+      }
+      return { ok: true, data: {} };
+    };
+    const fallbackType = await dispatchAction('d4', TOOL_NAMES.TYPE, { text: 'canvas' });
+    assert.equal(fallbackType.data.method, 'cdp');
+    assert.equal(mock.calls.debuggerAttach.length, 1, 'fallback must attach debugger when DOM active input is absent');
+  } finally {
+    await detachAll();
+  }
+});
