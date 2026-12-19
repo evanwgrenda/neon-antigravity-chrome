@@ -34,6 +34,7 @@ import {
   focusTab,
   getActiveTabSummary,
   getCachedControlledGroupId,
+  invalidateActiveTabCache,
   listTabs,
   navigateTab,
   parseFrameRef,
@@ -2346,6 +2347,7 @@ function scheduleActiveTabRefresh() {
 
 if (chrome.tabs?.onActivated) {
   chrome.tabs.onActivated.addListener(() => {
+    invalidateActiveTabCache();
     scheduleActiveTabRefresh();
   });
 }
@@ -2353,6 +2355,7 @@ if (chrome.tabs?.onActivated) {
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
     if (tab?.active && (changeInfo.url || changeInfo.title || changeInfo.status === 'complete')) {
+      invalidateActiveTabCache();
       scheduleActiveTabRefresh();
     }
   });
@@ -2360,6 +2363,7 @@ if (chrome.tabs?.onUpdated) {
 
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
+    invalidateActiveTabCache();
     activeOverlayTabs.delete(tabId);
     safety.unlendTab(tabId);
     scheduleActiveTabRefresh();

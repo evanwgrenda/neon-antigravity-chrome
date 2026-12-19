@@ -28,6 +28,48 @@ const MISSING_RECEIVER_RE = /receiving end does not exist|could not establish co
 
 let cachedControlledGroupId = null;
 
+const ACTIVE_TAB_CACHE_TTL_MS = 1500;
+let cachedActiveTabEntry = null;
+let inFlightActiveTabPromise = null;
+let tabCacheListenersBound = false;
+
+export function invalidateActiveTabCache() {
+  cachedActiveTabEntry = null;
+}
+
+export function setCachedActiveTab(tab) {
+  if (!tab || tab.id === undefined) {
+    cachedActiveTabEntry = null;
+    return;
+  }
+  cachedActiveTabEntry = {
+    tab,
+    expiresAt: Date.now() + ACTIVE_TAB_CACHE_TTL_MS,
+    queryFn: chrome?.tabs?.query,
+  };
+}
+
+function bindTabCacheListenersOnce() {
+  if (tabCacheListenersBound || typeof chrome === 'undefined') return;
+  tabCacheListenersBound = true;
+  chrome.tabs?.onActivated?.addListener?.(() => invalidateActiveTabCache());
+  chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+    if (cachedActiveTabEntry?.tab?.id === tabId) {
+      cachedActiveTabEntry = null;
+    }
+  });
+  chrome.tabs?.onUpdated?.addListener?.((tabId, _changeInfo, tab) => {
+    if (cachedActiveTabEntry?.tab?.id === tabId) {
+      if (tab) {
+        setCachedActiveTab(tab);
+      } else {
+        invalidateActiveTabCache();
+      }
+    }
+  });
+  chrome.windows?.onFocusChanged?.addListener?.(() => invalidateActiveTabCache());
+}
+
 function codedError(code, message, details) {
   const err = new Error(message);
   err.code = code;
@@ -138,11 +180,24 @@ export async function ensureAntigravityGroup(tabId, windowId, options = {}) {
  * @returns {Promise<chrome.tabs.Tab>}
  */
 export async function resolveTargetTab(tabId) {
+  bindTabCacheListenersOnce();
+
   if (typeof tabId === 'number') {
+    if (
+      cachedActiveTabEntry &&
+      cachedActiveTabEntry.tab?.id === tabId &&
+      cachedActiveTabEntry.queryFn === chrome?.tabs?.query &&
+      Date.now() < cachedActiveTabEntry.expiresAt
+    ) {
+      return cachedActiveTabEntry.tab;
+    }
     try {
       const tab = await chrome.tabs.get(tabId);
       if (!tab || tab.id === undefined) {
         throw codedError(ERROR_CODES.TAB_NOT_FOUND, `Tab ${tabId} was not found.`);
+      }
+      if (tab.active) {
+        setCachedActiveTab(tab);
       }
       return tab;
     } catch (err) {
@@ -151,25 +206,47 @@ export async function resolveTargetTab(tabId) {
     }
   }
 
-  // Prefer the active tab in the last focused normal window.
-  let candidates = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!candidates.length) {
-    candidates = await chrome.tabs.query({ active: true, currentWindow: true });
-  }
-  if (!candidates.length) {
-    candidates = await chrome.tabs.query({ active: true });
-  }
-
-  // Prefer a non-restricted active tab if multiple windows returned active tabs.
-  const preferred =
-    candidates.find((t) => t.id !== undefined && !isRestrictedUrl(t.url || t.pendingUrl || '')) ||
-    candidates.find((t) => t.id !== undefined);
-
-  if (!preferred) {
-    throw codedError(ERROR_CODES.TAB_NOT_FOUND, 'No active Google Chrome tab found.');
+  const now = Date.now();
+  if (
+    cachedActiveTabEntry &&
+    cachedActiveTabEntry.queryFn === chrome?.tabs?.query &&
+    now < cachedActiveTabEntry.expiresAt
+  ) {
+    return cachedActiveTabEntry.tab;
   }
 
-  return preferred;
+  if (inFlightActiveTabPromise) {
+    return inFlightActiveTabPromise;
+  }
+
+  inFlightActiveTabPromise = (async () => {
+    // Prefer the active tab in the last focused normal window.
+    let candidates = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!candidates.length) {
+      candidates = await chrome.tabs.query({ active: true, currentWindow: true });
+    }
+    if (!candidates.length) {
+      candidates = await chrome.tabs.query({ active: true });
+    }
+
+    // Prefer a non-restricted active tab if multiple windows returned active tabs.
+    const preferred =
+      candidates.find((t) => t.id !== undefined && !isRestrictedUrl(t.url || t.pendingUrl || '')) ||
+      candidates.find((t) => t.id !== undefined);
+
+    if (!preferred) {
+      throw codedError(ERROR_CODES.TAB_NOT_FOUND, 'No active Google Chrome tab found.');
+    }
+
+    setCachedActiveTab(preferred);
+    return preferred;
+  })();
+
+  try {
+    return await inFlightActiveTabPromise;
+  } finally {
+    inFlightActiveTabPromise = null;
+  }
 }
 
 /**
@@ -282,6 +359,9 @@ export async function createTab(params = {}, options = {}) {
     }
   }
 
+  if (tab.active) {
+    setCachedActiveTab(tab);
+  }
   return {
     tabId: tab.id,
     windowId: tab.windowId,
@@ -334,6 +414,9 @@ export async function closeTabs(params = {}) {
   }
 
   await chrome.tabs.remove(existingIds);
+  if (cachedActiveTabEntry?.tab?.id !== undefined && existingIds.includes(cachedActiveTabEntry.tab.id)) {
+    invalidateActiveTabCache();
+  }
   return { closedTabIds: existingIds };
 }
 
@@ -350,6 +433,11 @@ export async function focusTab(params) {
     } catch {
       // Non-fatal if OS/Chrome rejects window focus
     }
+  }
+  if (updated?.id !== undefined) {
+    setCachedActiveTab(updated);
+  } else {
+    invalidateActiveTabCache();
   }
   return {
     tabId: updated.id,
@@ -680,6 +768,12 @@ export async function navigateTab(params, signal, preResolvedTab) {
     finalTab = await chrome.tabs.get(tab.id);
   } catch {
     // Use last known tab object if fetch fails transiently.
+  }
+
+  if (finalTab?.active) {
+    setCachedActiveTab(finalTab);
+  } else if (cachedActiveTabEntry?.tab?.id === finalTab?.id) {
+    invalidateActiveTabCache();
   }
 
   return {
