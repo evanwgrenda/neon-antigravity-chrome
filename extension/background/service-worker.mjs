@@ -2230,5 +2230,9 @@ if (chrome.tabs?.onRemoved) {
   });
 }
 
-// Start immediately on service worker evaluation
-void boot();
+export { dispatchAction, safety };
+
+// Start immediately on service worker evaluation (unless imported by tests/benchmarks)
+if (!globalThis.__ANTIGRAVITY_SW_SKIP_BOOT__) {
+  void boot();
+}
