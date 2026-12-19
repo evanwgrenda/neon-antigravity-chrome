@@ -955,13 +955,10 @@ export async function trySendToContentScript(tabId, message, options = {}) {
  * @param {(url: string) => boolean} [isBlockedUrlFn]
  * @returns {Promise<{ subframes: Array<{ frameId: number, parentFrameId: number, url: string }>, frameById: Map<number, { frameId: number, parentFrameId: number, url: string }> }>}
  */
-export async function getAccessibleSubframes(tabId, isBlockedUrlFn) {
+function getCachedSubframeEntry(tabId, isBlockedUrlFn) {
   bindTabCacheListenersOnce();
   const getAllFramesFn = chrome.webNavigation?.getAllFrames;
-  if (!getAllFramesFn) {
-    return { subframes: [], frameById: new Map() };
-  }
-
+  if (!getAllFramesFn) return null;
   const cached = cachedSubframesByTab.get(tabId);
   if (
     cached &&
@@ -969,6 +966,20 @@ export async function getAccessibleSubframes(tabId, isBlockedUrlFn) {
     cached.isBlockedUrlFn === isBlockedUrlFn &&
     Date.now() < cached.expiresAt
   ) {
+    return cached;
+  }
+  return null;
+}
+
+export async function getAccessibleSubframes(tabId, isBlockedUrlFn) {
+  bindTabCacheListenersOnce();
+  const getAllFramesFn = chrome.webNavigation?.getAllFrames;
+  if (!getAllFramesFn) {
+    return { subframes: [], frameById: new Map(), populatedFrameIds: new Set() };
+  }
+
+  const cached = getCachedSubframeEntry(tabId, isBlockedUrlFn);
+  if (cached) {
     return cached.result;
   }
 
@@ -979,7 +990,7 @@ export async function getAccessibleSubframes(tabId, isBlockedUrlFn) {
   try {
     allFrames = (await getAllFramesFn({ tabId })) || [];
   } catch {
-    return { subframes, frameById };
+    return { subframes, frameById, populatedFrameIds: new Set() };
   }
 
   for (const frame of allFrames) {
@@ -999,7 +1010,7 @@ export async function getAccessibleSubframes(tabId, isBlockedUrlFn) {
     subframes.push(entry);
   }
 
-  const result = { subframes, frameById };
+  const result = { subframes, frameById, populatedFrameIds: new Set() };
   cachedSubframesByTab.set(tabId, {
     result,
     expiresAt: Date.now() + SUBFRAME_CACHE_TTL_MS,
@@ -1190,7 +1201,6 @@ export async function readPageAcrossFrames(tabId, tabUrl, tabTitle, params = {},
     };
   }
 
-  // Query top frame and enumerate accessible subframes concurrently when multi-frame is enabled.
   const topMsg = {
     type: EXT_MSG_TYPES.CS_READ_PAGE,
     filter,
@@ -1199,10 +1209,54 @@ export async function readPageAcrossFrames(tabId, tabUrl, tabTitle, params = {},
     viewportOnly,
     includeShadowDom,
   };
-  const [topRes, subframeInfo] = await Promise.all([
-    sendToContentScript(tabId, topMsg),
-    includeFrames ? getAccessibleSubframes(tabId, isBlockedUrlFn) : Promise.resolve({ subframes: [], frameById: new Map() }),
-  ]);
+
+  // Single-wave path when subframes are already cached: query top frame + subframes + known offsets concurrently!
+  const cachedSubframeEntry = includeFrames ? getCachedSubframeEntry(tabId, isBlockedUrlFn) : null;
+  let topRes;
+  let subframeInfo;
+  let frameResults;
+
+  if (cachedSubframeEntry) {
+    subframeInfo = cachedSubframeEntry.result;
+    const { subframes, frameById, populatedFrameIds } = subframeInfo;
+    const [topOutcome, subOutcomes] = await Promise.all([
+      sendToContentScript(tabId, topMsg),
+      Promise.allSettled(
+        subframes.map(async (frame) => {
+          const offsetPromise = populatedFrameIds?.has(frame.frameId)
+            ? getFrameViewportOffset(tabId, frame.frameId, frameById)
+            : null;
+          const csRes = await sendToContentScript(
+            tabId,
+            {
+              type: EXT_MSG_TYPES.CS_READ_PAGE,
+              filter,
+              depth,
+              maxChars: Math.max(1000, Math.floor(maxChars / 2)),
+              viewportOnly,
+              includeShadowDom,
+            },
+            { frameId: frame.frameId, frameUrl: frame.url, autoInject: false }
+          );
+          if (!csRes?.ok || !csRes.data) return null;
+          const offset = offsetPromise ? await offsetPromise : null;
+          return { frame, data: csRes.data, offset };
+        })
+      ),
+    ]);
+    topRes = topOutcome;
+    frameResults = subOutcomes;
+  } else {
+    const [topOutcome, discovered] = await Promise.all([
+      sendToContentScript(tabId, topMsg),
+      includeFrames
+        ? getAccessibleSubframes(tabId, isBlockedUrlFn)
+        : Promise.resolve({ subframes: [], frameById: new Map(), populatedFrameIds: new Set() }),
+    ]);
+    topRes = topOutcome;
+    subframeInfo = discovered;
+  }
+
   if (!topRes.ok) throw topRes.error;
 
   const merged = {
@@ -1220,33 +1274,35 @@ export async function readPageAcrossFrames(tabId, tabUrl, tabTitle, params = {},
     return merged;
   }
 
-  const { subframes, frameById } = subframeInfo;
-  const remainingChars = Math.max(1000, maxChars - merged.tree.length);
-  const frameResults = await Promise.allSettled(
-    subframes.map(async (frame) => {
-      const csRes = await sendToContentScript(
-        tabId,
-        {
-          type: EXT_MSG_TYPES.CS_READ_PAGE,
-          filter,
-          depth,
-          maxChars: remainingChars,
-          viewportOnly,
-          includeShadowDom,
-        },
-        { frameId: frame.frameId, frameUrl: frame.url, autoInject: false }
-      );
-      if (!csRes?.ok || !csRes.data) return null;
-      return { frame, data: csRes.data };
-    })
-  );
+  const { subframes, frameById, populatedFrameIds } = subframeInfo;
+  if (!frameResults) {
+    const remainingChars = Math.max(1000, maxChars - merged.tree.length);
+    frameResults = await Promise.allSettled(
+      subframes.map(async (frame) => {
+        const csRes = await sendToContentScript(
+          tabId,
+          {
+            type: EXT_MSG_TYPES.CS_READ_PAGE,
+            filter,
+            depth,
+            maxChars: remainingChars,
+            viewportOnly,
+            includeShadowDom,
+          },
+          { frameId: frame.frameId, frameUrl: frame.url, autoInject: false }
+        );
+        if (!csRes?.ok || !csRes.data) return null;
+        return { frame, data: csRes.data, offset: null };
+      })
+    );
+  }
 
-  // Defer parent-iframe offset queries until a subframe actually returns UI elements.
+  // Defer parent-iframe offset queries only for newly populated subframes whose offset wasn't pre-fetched.
   const populatedFrames = [];
   const framesMeta = [];
   for (const settled of frameResults) {
     if (settled.status !== 'fulfilled' || !settled.value) continue;
-    const { frame, data } = settled.value;
+    const { frame, data, offset } = settled.value;
     const subElements = Array.isArray(data.elements) ? data.elements : [];
     merged.totalElements += data.totalElements || subElements.length;
     if (data.truncated) merged.truncated = true;
@@ -1258,17 +1314,29 @@ export async function readPageAcrossFrames(tabId, tabUrl, tabTitle, params = {},
     });
 
     if (subElements.length > 0) {
-      populatedFrames.push({ frame, data, subElements });
+      populatedFrameIds?.add(frame.frameId);
+      populatedFrames.push({ frame, data, subElements, offset });
     }
   }
 
   if (populatedFrames.length > 0) {
-    const offsets = await Promise.all(
-      populatedFrames.map(({ frame }) => getFrameViewportOffset(tabId, frame.frameId, frameById))
-    );
+    const missingOffsetIndices = [];
+    const offsetPromises = [];
     for (let i = 0; i < populatedFrames.length; i++) {
-      const { frame, data, subElements } = populatedFrames[i];
-      const offset = offsets[i];
+      if (!populatedFrames[i].offset) {
+        missingOffsetIndices.push(i);
+        offsetPromises.push(getFrameViewportOffset(tabId, populatedFrames[i].frame.frameId, frameById));
+      }
+    }
+    if (offsetPromises.length > 0) {
+      const fetched = await Promise.all(offsetPromises);
+      for (let j = 0; j < missingOffsetIndices.length; j++) {
+        populatedFrames[missingOffsetIndices[j]].offset = fetched[j];
+      }
+    }
+
+    for (let i = 0; i < populatedFrames.length; i++) {
+      const { frame, data, subElements, offset } = populatedFrames[i];
 
       const prefixedElements = subElements.map((el) => ({
         ...el,
